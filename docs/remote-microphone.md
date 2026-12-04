@@ -1,12 +1,11 @@
-# Remote microphone on macOS
+# Remote microphone
 
 This optional feature receives the encrypted microphone extension implemented by
-VoidLink and renders mono 48 kHz audio to a selected Core Audio output device.
-A virtual audio device exposes that audio as a microphone input to Mac apps.
-The receiver uses public Core Audio APIs; it has no Loopback SDK, bundled
-driver, or BlackHole-specific API dependency.
+VoidLink and renders 48 kHz audio to a selected Core Audio or WASAPI playback
+endpoint. A virtual audio device exposes that audio as a microphone input to
+host apps.
 
-## Routing
+## macOS routing
 
 1. Install a virtual audio device. For Loopback, create a two-channel device
    named `iPad Microphone` containing only the enabled Pass-Thru source. For
@@ -28,19 +27,37 @@ a speaker monitor to the microphone device. Loopback's
 [Pass-Thru documentation](https://rogueamoeba.com/support/manuals/loopback/?page=passthru)
 describes how an output becomes an input available to other apps.
 
-Only one session can own the microphone receiver. An unavailable UID does not
+## Windows routing
+
+1. Set up a dedicated virtual playback and recording pair. For Voicemeeter,
+   route an unused virtual input strip to an unused virtual output bus. Turn
+   off its physical output assignments and keep other strips off that bus.
+   VB-CABLE can also provide a dedicated playback and recording pair.
+2. From the Sunshine install directory, run `tools\audio-info.exe`. Set
+   `microphone_sink` to the exact **playback** endpoint ID. Leave the setting empty
+   to disable forwarding. Use a different device for Windows default playback
+   and for Sunshine's `audio_sink` and `virtual_sink` so the client does not hear
+   its own microphone returned in host audio.
+3. Enable microphone forwarding and grant microphone permission in VoidLink,
+   then reconnect. Select the virtual **recording** device in the Windows app
+   that needs the microphone.
+
+## Session behavior
+
+Only one session can own the microphone receiver. An unavailable endpoint does not
 redirect received voice to the speakers, and failure to initialize the receiver
 does not stop video or host audio. Disconnecting releases the receiver and its
 device. Sunshine does not change the system input or output defaults.
 
-Core Audio sink initialization and disposal run in one isolated worker so a
+Audio sink initialization and disposal run in one isolated worker so a
 stalled audio driver cannot block RTSP, video, or session teardown. If that
 worker remains stuck inside the driver, microphone forwarding stays unavailable
 for later sessions until Sunshine restarts; streaming and reconnects remain
 available. A reconnect waits at most 500 ms for normal sink disposal before it
 continues without microphone forwarding. The worker retains no session key, UDP
-socket, or decoder after the streaming session ends, and canceled sessions
-cannot publish delayed audio.
+socket, or decoder after the streaming session ends. Cancellation clears the
+session's queued frames and prevents a delayed device startup from enabling the
+microphone.
 
 ## Protocol and limitations
 
@@ -78,7 +95,7 @@ session keys, or client addresses.
 
 Unit tests cover malformed and encrypted packets, ordering, replay rejection,
 and the bounded audio queue. They do not establish live compatibility with a
-particular client, driver, or Mac app. Check all of the following on the target
+particular client, driver, or host app. Check all of the following on the target
 setup before calling microphone forwarding ready:
 
 - Speak from the iPad and observe the virtual input and receiving app meters.

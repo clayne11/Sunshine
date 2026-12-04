@@ -4,7 +4,11 @@
  */
 #define INITGUID
 
+// Boost.Asio requires WinSock2 before the Windows audio headers.
+#include <winsock2.h>
+
 // standard includes
+#include <algorithm>
 #include <format>
 #include <utility>
 
@@ -17,9 +21,11 @@
 #include <synchapi.h>
 
 // local includes
+#include "remote_microphone_sink.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/remote_microphone.h"
 #include "utf_utils.h"
 
 // Must be the last included file
@@ -286,13 +292,151 @@ namespace platf::audio {
   class co_init_t: public deinit_t {
   public:
     co_init_t() {
-      CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+      result = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
     }
 
     ~co_init_t() override {
-      CoUninitialize();
+      if (SUCCEEDED(result)) {
+        CoUninitialize();
+      }
     }
+
+    HRESULT result;  ///< COM initialization status for the current thread.
   };
+
+  namespace {
+    using audio_render_t = util::safe_ptr<IAudioRenderClient, Release<IAudioRenderClient>>;  ///< WASAPI render client.
+    using endpoint_t = util::safe_ptr<IMMEndpoint, Release<IMMEndpoint>>;  ///< Endpoint data-flow interface.
+    constexpr UINT32 remote_microphone_frames = ::remote_microphone::FRAME_SAMPLES;  ///< One decoded 20 ms frame.
+    constexpr UINT32 remote_microphone_buffer_frames = 2 * remote_microphone_frames;  ///< Maximum queued device frames.
+    constexpr REFERENCE_TIME remote_microphone_buffer_duration = 400'000;  ///< Requested buffer duration in 100 ns units.
+  }  // namespace
+
+  void detail::interleave_microphone_pcm(std::span<const std::int16_t> mono, std::int16_t *stereo) {
+    for (auto sample : mono) {
+      *stereo++ = sample;
+      *stereo++ = sample;
+    }
+  }
+
+  void run_remote_microphone_sink(const std::string &endpoint_id, remote_microphone::detail::sink_mailbox_t &mailbox, std::uint16_t port) {
+    const auto fail = [&mailbox](std::string_view operation, HRESULT status) {
+      if (mailbox.fail()) {
+        BOOST_LOG(warning) << "Remote microphone: "sv << operation << " [0x"sv << util::hex(status).to_string_view() << ']';
+      }
+    };
+
+    const co_init_t com;
+    if (FAILED(com.result)) {
+      fail("could not initialize COM"sv, com.result);
+      return;
+    }
+
+    device_enum_t enumerator;
+    HRESULT status = CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator);
+    if (FAILED(status)) {
+      fail("could not enumerate audio endpoints"sv, status);
+      return;
+    }
+
+    const auto id = utf_utils::from_utf8(endpoint_id);
+    device_t device;
+    endpoint_t endpoint;
+    EDataFlow flow {};
+    if (id.empty() || id.find(L'\0') != std::wstring::npos || FAILED(enumerator->GetDevice(id.c_str(), (IMMDevice **) &device)) || FAILED(device->QueryInterface(IID_IMMEndpoint, (void **) &endpoint)) || FAILED(endpoint->GetDataFlow(&flow)) || flow != eRender) {
+      fail("configured render endpoint is unavailable"sv, E_INVALIDARG);
+      return;
+    }
+
+    audio_client_t client;
+    status = device->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr, (void **) &client);
+    if (FAILED(status)) {
+      fail("could not activate the configured render endpoint"sv, status);
+      return;
+    }
+
+    auto format = create_waveformat(sample_format_e::s16, 2, waveformat_mask_stereo);
+    status = client->Initialize(
+      AUDCLNT_SHAREMODE_SHARED,
+      AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST,
+      remote_microphone_buffer_duration,
+      0,
+      &format.Format,
+      nullptr
+    );
+    if (FAILED(status)) {
+      fail("could not initialize shared-mode rendering"sv, status);
+      return;
+    }
+
+    UINT32 buffer_frames;
+    status = client->GetBufferSize(&buffer_frames);
+    if (FAILED(status) || buffer_frames < remote_microphone_frames) {
+      fail("render buffer cannot hold a microphone frame"sv, FAILED(status) ? status : AUDCLNT_E_BUFFER_SIZE_ERROR);
+      return;
+    }
+    const auto frame_limit = std::min(buffer_frames, remote_microphone_buffer_frames);
+
+    audio_render_t render;
+    status = client->GetService(IID_IAudioRenderClient, (void **) &render);
+    if (FAILED(status)) {
+      fail("could not obtain the render client"sv, status);
+      return;
+    }
+    if (mailbox.state() != remote_microphone::detail::sink_state_e::pending) {
+      return;
+    }
+    status = client->Start();
+    if (FAILED(status)) {
+      fail("could not start rendering"sv, status);
+      return;
+    }
+    auto stop_rendering = util::fail_guard([&client] {
+      client->Stop();
+    });
+    if (!mailbox.activate()) {
+      return;
+    }
+
+    BOOST_LOG(info) << "Encrypted remote microphone enabled on UDP port "sv << port;
+    std::uint64_t writes {};
+    std::uint64_t drops {};
+    remote_microphone::detail::pcm_frame_t frame;
+    // Only the frame copy runs with the mailbox lock held. WASAPI calls may block in the driver.
+    while (mailbox.consume_frame([&frame](std::span<const std::int16_t> samples) {
+      std::ranges::copy(samples, frame.begin());
+    })) {
+      UINT32 padding;
+      status = client->GetCurrentPadding(&padding);
+      if (FAILED(status)) {
+        fail("could not query render buffer padding"sv, status);
+        break;
+      }
+      if (padding > frame_limit - remote_microphone_frames) {
+        ++drops;
+        continue;
+      }
+
+      BYTE *buffer;
+      status = render->GetBuffer(remote_microphone_frames, &buffer);
+      if (FAILED(status)) {
+        fail("could not acquire the render buffer"sv, status);
+        break;
+      }
+      detail::interleave_microphone_pcm(frame, reinterpret_cast<std::int16_t *>(buffer));
+      const bool canceled = mailbox.state() != remote_microphone::detail::sink_state_e::ready;
+      status = render->ReleaseBuffer(remote_microphone_frames, canceled ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+      if (FAILED(status)) {
+        fail("could not submit microphone samples"sv, status);
+        break;
+      }
+      if (canceled) {
+        break;
+      }
+      ++writes;
+    }
+    BOOST_LOG(info) << "Remote microphone sink stopped: writes="sv << writes << ", drops="sv << drops;
+  }
 
   /**
    * @brief RAII wrapper that initializes and clears a Windows PROPVARIANT.

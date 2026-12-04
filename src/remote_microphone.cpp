@@ -37,6 +37,8 @@
 
 #ifdef __APPLE__
   #include "platform/macos/remote_microphone_sink.h"
+#elif defined(_WIN32)
+  #include "platform/windows/remote_microphone_sink.h"
 #endif
 
 using namespace std::chrono_literals;
@@ -781,7 +783,7 @@ namespace remote_microphone {
   }
 
   std::unique_ptr<session_t> start(session_config_t session_config) {
-#ifndef __APPLE__
+#if !defined(__APPLE__) && !defined(_WIN32)
     return nullptr;
 #else
     const auto port = net::map_port(STREAM_PORT);
@@ -791,6 +793,9 @@ namespace remote_microphone {
       sink_initializer_gate(),
       [port, sink_uid](std::shared_ptr<detail::sink_mailbox_t> sink_mailbox) {
         try {
+  #ifdef _WIN32
+          platf::audio::run_remote_microphone_sink(sink_uid, *sink_mailbox, port);
+  #else
           if (!platf::remote_microphone::available(sink_uid)) {
             if (sink_mailbox->fail()) {
               BOOST_LOG(error) << "Configured remote microphone output device is unavailable"sv;
@@ -822,6 +827,7 @@ namespace remote_microphone {
             sink->report_telemetry();
           }
           BOOST_LOG(info) << "Remote microphone sink stopped: writes="sv << sink_writes << ", drops="sv << sink_drops;
+  #endif
         } catch (...) {
           if (sink_mailbox->fail()) {
             BOOST_LOG(error) << "Remote microphone sink initialization failed unexpectedly"sv;

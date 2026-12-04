@@ -3,11 +3,16 @@
  * @brief Tests for Windows audio sink selection and endpoint-change handling.
  */
 
+#ifdef _WIN32
+  #include <winsock2.h>
+#endif
+
 // test includes
 #include "../../../tests_common.h"
 
 #ifdef _WIN32
   // standard includes
+  #include <array>
   #include <cstring>
 
   // platform includes
@@ -16,6 +21,22 @@
 
   // local includes
   #include "src/platform/common.h"
+  #include "src/platform/windows/remote_microphone_sink.h"
+  #include "src/remote_microphone.h"
+
+TEST(WindowsRemoteMicrophone, RoutesMonoToBothStereoChannels) {
+  const std::array<std::int16_t, 4> decoded {-32768, -11, 0, 32767};
+  std::array<std::int16_t, 8> stereo {};
+  platf::audio::detail::interleave_microphone_pcm(decoded, stereo.data());
+  const std::array<std::int16_t, 8> expected {-32768, -32768, -11, -11, 0, 0, 32767, 32767};
+  EXPECT_EQ(stereo, expected);
+}
+
+TEST(WindowsRemoteMicrophone, FailsWhenConfiguredRenderEndpointIsMissing) {
+  remote_microphone::detail::sink_mailbox_t mailbox;
+  platf::audio::run_remote_microphone_sink("invalid-microphone-render-endpoint-id", mailbox, 0);
+  EXPECT_EQ(mailbox.state(), remote_microphone::detail::sink_state_e::failed);
+}
 
 namespace platf::audio::tests {
   bool sink_device_available(const std::string &sink, IMMDeviceEnumerator *device_enum);

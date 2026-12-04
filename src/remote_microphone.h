@@ -94,7 +94,7 @@ namespace remote_microphone {
     );
 
     /**
-     * @brief State of the quarantined Core Audio sink initializer.
+     * @brief State of the quarantined platform sink initializer.
      */
     enum class sink_state_e {
       pending,  ///< Device initialization has not completed.
@@ -212,7 +212,7 @@ namespace remote_microphone {
     /**
      * @brief Start a receiver with an injectable sink worker and UDP port.
      *
-     * This seam exercises complete session teardown without opening Core Audio
+     * This seam exercises complete session teardown without opening an audio endpoint
      * or a fixed public UDP port.
      *
      * @param config Authenticated receiver configuration.
@@ -254,7 +254,7 @@ namespace remote_microphone {
     boost::asio::ip::address client_address;  ///< Only accepted UDP source address.
     crypto::aes_t key;  ///< Session AES-128 key negotiated by the paired client.
     std::uint32_t key_id;  ///< Big-endian launch IV prefix converted to host order.
-    std::string sink_uid;  ///< Exact Core Audio output device UID.
+    std::string sink_uid;  ///< Exact platform output endpoint ID.
     bool encryption_negotiated;  ///< Whether the client accepted microphone encryption.
   };
 

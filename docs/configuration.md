@@ -835,11 +835,10 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            On macOS, the exact Core Audio output-device UID used to forward a compatible client's microphone.
-            An empty value disables microphone forwarding. This setting is separate from host audio capture.
-            Use a virtual audio device that routes its output to an input, such as a Loopback Pass-Thru device
-            or BlackHole. Sunshine sends the received microphone to this device; select its input in the Mac app
-            that needs the microphone. Sunshine does not change the system's default input or output.
+            The exact Core Audio output-device UID on macOS or the exact WASAPI playback endpoint ID on Windows.
+            An empty value disables microphone forwarding. Select a dedicated virtual playback device and choose
+            its corresponding recording device in the app that needs the microphone. Use a separate endpoint
+            for host audio capture. Microphone forwarding does not change the default audio devices.
             @note{Requires a client supporting the encrypted VoidLink microphone extension. Ordinary Moonlight
             clients do not gain microphone support from this host setting alone.}
             @note{Only one streaming session can own the microphone receiver. If the configured device is unavailable,

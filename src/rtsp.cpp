@@ -1040,7 +1040,7 @@ namespace rtsp_stream {
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
     if (!config::audio.microphone_sink.empty()) {
       encryption_flags_supported |= remote_microphone::ENCRYPTION_FLAG;
       encryption_flags_requested |= remote_microphone::ENCRYPTION_FLAG;
@@ -1147,7 +1147,7 @@ namespace rtsp_stream {
       port = net::map_port(stream::CONTROL_PORT);
     } else if (type == "mic"sv) {
       port = net::map_port(remote_microphone::STREAM_PORT);
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
       session.microphone_setup = !config::audio.microphone_sink.empty();
 #endif
       if (!session.microphone_setup) {
