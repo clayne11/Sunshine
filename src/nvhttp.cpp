@@ -795,9 +795,7 @@ namespace nvhttp {
     std::vector<const pair_session_t *> pending_sessions;
     pending_sessions.reserve(map_id_sess.size());
     for (const auto &[_, sess] : map_id_sess) {
-      if (sess.last_phase == PAIR_PHASE::NONE) {
-        pending_sessions.push_back(&sess);
-      }
+      pending_sessions.push_back(&sess);
     }
     std::ranges::sort(pending_sessions, {}, [](const pair_session_t *sess) {
       return sess->async_insert_pin.expires_at;
@@ -810,6 +808,7 @@ namespace nvhttp {
         .id = sess->async_insert_pin.id,
         .name = sess->async_insert_pin.device_name,
         .address = sess->async_insert_pin.address,
+        .awaiting_pin = sess->last_phase == PAIR_PHASE::NONE,
       });
     }
     return result;
@@ -824,7 +823,7 @@ namespace nvhttp {
     expire_pair_sessions_unlocked(std::chrono::steady_clock::now());
 
     const auto sess_it = std::ranges::find_if(map_id_sess, [&](const auto &entry) {
-      return entry.second.last_phase == PAIR_PHASE::NONE && entry.second.async_insert_pin.id == pairing_id;
+      return entry.second.async_insert_pin.id == pairing_id;
     });
     if (sess_it == map_id_sess.end()) {
       return false;

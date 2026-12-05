@@ -1706,7 +1706,7 @@ namespace confighttp {
   }
 
   /**
-   * @brief List client pairing requests that are waiting for PIN approval.
+   * @brief List incomplete client pairing requests and whether each is awaiting PIN approval.
    *
    * @api_examples{/api/pin| GET| null}
    */
@@ -1724,13 +1724,14 @@ namespace confighttp {
         {"id", pairing.id},
         {"name", pairing.name},
         {"address", pairing.address},
+        {"awaiting_pin", pairing.awaiting_pin},
       });
     }
     send_response(response, output_tree);
   }
 
   /**
-   * @brief Cancel a client pairing request that is waiting for PIN approval.
+   * @brief Cancel an incomplete client pairing request at any phase.
    * The body for the delete request should be JSON serialized in the following format:
    * @code{.json}
    * {

@@ -709,6 +709,29 @@ TEST_F(PairingSessionRegistryTest, CancellationRemovesOnlySelectedPendingSession
   EXPECT_EQ(pending.front().id, second_pairing_id);
 }
 
+TEST_F(PairingSessionRegistryTest, IncompleteRequestCanBeCancelledAfterPinSubmission) {
+  auto session = pending_session("retry", "Laptop", "192.0.2.10");
+  session.last_phase = PAIR_PHASE::GETSERVERCERT;
+  std::string original_pairing_id;
+  ASSERT_EQ(insert_pair_session(std::move(session), original_pairing_id), pair_session_insert_e::ADDED);
+
+  const auto pending = get_pending_pairings();
+  ASSERT_EQ(pending.size(), 1);
+  EXPECT_EQ(pending.front().id, original_pairing_id);
+  EXPECT_FALSE(pending.front().awaiting_pin);
+  EXPECT_FALSE(pin(original_pairing_id, "1234", "Laptop"));
+
+  ASSERT_TRUE(cancel_pairing(original_pairing_id));
+  std::string retry_pairing_id;
+  ASSERT_EQ(insert_pair_session(pending_session("retry", "Laptop", "192.0.2.10"), retry_pairing_id), pair_session_insert_e::ADDED);
+  EXPECT_NE(retry_pairing_id, original_pairing_id);
+  EXPECT_FALSE(cancel_pairing(original_pairing_id));
+  const auto retry = get_pending_pairings();
+  ASSERT_EQ(retry.size(), 1);
+  EXPECT_EQ(retry.front().id, retry_pairing_id);
+  EXPECT_TRUE(retry.front().awaiting_pin);
+}
+
 TEST_F(PairingSessionRegistryTest, RemoveSessionErasesItsUniqueId) {
   auto session = pending_session("removable", "Client", "192.0.2.10");
   pair_session_t session_key;

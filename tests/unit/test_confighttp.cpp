@@ -387,11 +387,13 @@ protected:
   /**
    * @brief Insert a test pairing request into the production pending-session registry.
    *
+   * @param phase Last completed phase of the test request.
    * @return Unguessable approval identifier assigned to the request.
    */
-  static std::string insert_pending_pairing() {
+  static std::string insert_pending_pairing(nvhttp::PAIR_PHASE phase = nvhttp::PAIR_PHASE::NONE) {
     nvhttp::pair_session_t session;
     session.client.uniqueID = "rest-api-client";
+    session.last_phase = phase;
     session.async_insert_pin.salt = "ff5dc6eda99339a8a0793e216c4257c4";
     session.async_insert_pin.device_name = "REST client";
     session.async_insert_pin.address = "192.0.2.30";
@@ -610,6 +612,7 @@ TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   EXPECT_EQ(body.at("pairings").front().at("id"), pairing_id);
   EXPECT_EQ(body.at("pairings").front().at("name"), "REST client");
   EXPECT_EQ(body.at("pairings").front().at("address"), "192.0.2.30");
+  EXPECT_EQ(body.at("pairings").front().at("awaiting_pin"), true);
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingRequest) {
@@ -635,11 +638,19 @@ TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingReque
   EXPECT_EQ(pending.front().id, pairing_id);
 }
 
-TEST_F(ConfigHttpTest, PairingRestApiCancelsOnlyExplicitRequest) {
-  const std::string pairing_id = insert_pending_pairing();
+TEST_F(ConfigHttpTest, PairingRestApiListsAndCancelsRequestAfterPinSubmission) {
+  const std::string pairing_id = insert_pending_pairing(nvhttp::PAIR_PHASE::GETSERVERCERT);
   SimpleWeb::CaseInsensitiveMultimap headers;
   headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
   headers.emplace("Content-Type", "application/json");
+
+  const auto list_response = client->request("GET", "/pairing-test", "", headers);
+  ASSERT_EQ(list_response->status_code, "200 OK");
+  const auto list_body = nlohmann::json::parse(list_response->content.string());
+  const auto &pairings = list_body.at("pairings");
+  ASSERT_EQ(pairings.size(), 1);
+  EXPECT_EQ(pairings.front().at("id"), pairing_id);
+  EXPECT_EQ(pairings.front().at("awaiting_pin"), false);
 
   const auto response = client->request(
     "DELETE",

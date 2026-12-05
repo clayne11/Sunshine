@@ -157,12 +157,13 @@ namespace nvhttp {
   };
 
   /**
-   * @brief Operator-visible context for a pairing request awaiting PIN approval.
+   * @brief Operator-visible context for an incomplete pairing request.
    */
   struct pending_pairing_t {
     std::string id;  ///< Unguessable approval identifier.
     std::string name;  ///< Untrusted device name reported by the pairing client.
     std::string address;  ///< Network address from which the request originated.
+    bool awaiting_pin;  ///< Whether the operator can still submit a PIN.
   };
 
   /**
@@ -215,14 +216,14 @@ namespace nvhttp {
   void expire_pair_sessions(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
   /**
-   * @brief List pairing requests that are waiting for operator PIN approval.
+   * @brief List incomplete pairing requests, including those continuing on the client after PIN approval.
    *
    * @return Pending requests ordered from oldest to newest.
    */
   std::vector<pending_pairing_t> get_pending_pairings();
 
   /**
-   * @brief Cancel a pairing request that is waiting for operator approval.
+   * @brief Cancel an incomplete pairing request at any phase.
    *
    * @param pairing_id Unguessable approval identifier returned by @ref get_pending_pairings.
    * @return `true` if the pending request was found and cancelled.
