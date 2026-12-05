@@ -274,173 +274,13 @@ if (-not (Test-Path $logDir)) {
 # Store LogPath in script scope for logging functions
 $script:LogPath = $LogPath
 
-# Function to execute a batch script if it exists
-function Invoke-ScriptIfExist {
-    param(
-        [string]$ScriptPath,
-        [string]$Arguments = "",
-        [string]$Description = "",
-        [string]$Emoji = "🔧"
-    )
-
-    if ($Description) {
-        Write-LogMessage -Message "$Emoji $Description" -Level "Step"
-    }
-
-    if (Test-Path $ScriptPath) {
-        Write-LogMessage -Message "Executing: $ScriptPath $Arguments" -Level "Information"
-
-        # Capture output to suppress it from console but log it
-        $stdoutFile = [System.IO.Path]::GetTempFileName()
-        $stderrFile = [System.IO.Path]::GetTempFileName()
-
-        try {
-            if ($Arguments -ne "") {
-                $process = Start-Process `
-                    -FilePath $ScriptPath `
-                    -ArgumentList $Arguments `
-                    -Wait `
-                    -PassThru `
-                    -NoNewWindow `
-                    -RedirectStandardOutput $stdoutFile `
-                    -RedirectStandardError $stderrFile
-            } else {
-                $process = Start-Process `
-                    -FilePath $ScriptPath `
-                    -Wait `
-                    -PassThru `
-                    -NoNewWindow `
-                    -RedirectStandardOutput $stdoutFile `
-                    -RedirectStandardError $stderrFile
-            }
-
-            # Log and display the output
-            if (Test-Path $stdoutFile) {
-                $output = Get-Content $stdoutFile -Raw -ErrorAction SilentlyContinue
-                if ($output) {
-                    # Display output with indentation
-                    $output -split "`r?`n" | ForEach-Object {
-                        if ($_.Trim()) {
-                            Write-LogMessage -Message "  $_" -Level "Information" -Color "DarkGray"
-                        }
-                    }
-                }
-            }
-            if (Test-Path $stderrFile) {
-                $errors = Get-Content $stderrFile -Raw -ErrorAction SilentlyContinue
-                if ($errors) {
-                    # Display errors with indentation
-                    $errors -split "`r?`n" | ForEach-Object {
-                        if ($_.Trim()) {
-                            Write-LogMessage -Message "  $_" -Level "Warning"
-                        }
-                    }
-                }
-            }
-
-            if ($process.ExitCode -ne 0) {
-                Write-LogMessage -Message "  ⚠ Script exited with code $($process.ExitCode): $ScriptPath" -Level "Warning"
-                return $process.ExitCode
-            } else {
-                Write-LogMessage -Message "  ✓ Done" -Level "Success"
-                return 0
-            }
-        } finally {
-            # Clean up temp files
-            if (Test-Path $stdoutFile) {
-                Remove-Item $stdoutFile -Force -ErrorAction SilentlyContinue
-            }
-            if (Test-Path $stderrFile) {
-                Remove-Item $stderrFile -Force -ErrorAction SilentlyContinue
-            }
-        }
-    } else {
-        Write-LogMessage -Message "  ⓘ Skipped (script not found)" -Level "Information" -Color "DarkGray"
-        return 0
-    }
-}
-
-# Function to execute sunshine.exe with arguments if it exists
-function Invoke-SunshineIfExist {
-    param(
-        [string]$Arguments,
-        [string]$Description = "",
-        [string]$Emoji = "🔧"
-    )
-
-    if ($Description) {
-        Write-LogMessage -Message "$Emoji $Description" -Level "Step"
-    }
-
-    $SunshinePath = Join-Path $RootDir "sunshine.exe"
-
-    if (Test-Path $SunshinePath) {
-        Write-LogMessage -Message "Executing: $SunshinePath $Arguments" -Level "Information"
-
-        # Capture output to suppress it from console but log it
-        $stdoutFile = [System.IO.Path]::GetTempFileName()
-        $stderrFile = [System.IO.Path]::GetTempFileName()
-
-        try {
-            $process = Start-Process `
-                -FilePath $SunshinePath `
-                -ArgumentList $Arguments `
-                -Wait `
-                -PassThru `
-                -NoNewWindow `
-                -RedirectStandardOutput $stdoutFile `
-                -RedirectStandardError $stderrFile
-
-            # Log and display the output
-            if (Test-Path $stdoutFile) {
-                $output = Get-Content $stdoutFile -Raw -ErrorAction SilentlyContinue
-                if ($output) {
-                    # Display output with indentation
-                    $output -split "`r?`n" | ForEach-Object {
-                        if ($_.Trim()) {
-                            Write-LogMessage -Message "  $_" -Level "Information" -Color "DarkGray"
-                        }
-                    }
-                }
-            }
-            if (Test-Path $stderrFile) {
-                $errors = Get-Content $stderrFile -Raw -ErrorAction SilentlyContinue
-                if ($errors) {
-                    # Display errors with indentation
-                    $errors -split "`r?`n" | ForEach-Object {
-                        if ($_.Trim()) {
-                            Write-LogMessage -Message "  $_" -Level "Warning"
-                        }
-                    }
-                }
-            }
-
-            if ($process.ExitCode -ne 0) {
-                Write-LogMessage -Message "  ⚠ Sunshine exited with code $($process.ExitCode)" -Level "Warning"
-                return $process.ExitCode
-            } else {
-                Write-LogMessage -Message "  ✓ Done" -Level "Success"
-                return 0
-            }
-        } finally {
-            # Clean up temp files
-            if (Test-Path $stdoutFile) {
-                Remove-Item $stdoutFile -Force -ErrorAction SilentlyContinue
-            }
-            if (Test-Path $stderrFile) {
-                Remove-Item $stderrFile -Force -ErrorAction SilentlyContinue
-            }
-        }
-    } else {
-        Write-LogMessage -Message "  ⓘ Skipped (executable not found)" -Level "Information" -Color "DarkGray"
-        return 0
-    }
-}
+. (Join-Path $ScriptDir "sunshine-setup-process.ps1")
 
 # Main script logic
 Write-Information ""
 
 if ($Action -eq "install") {
+    $restartForAudio = $false
     Write-FramedText `
         -Message "🔅 Sunshine Installation Script" `
         -Level "Information" `
@@ -544,6 +384,24 @@ if ($Action -eq "install") {
         -Emoji "⚙️"
     Write-Information ""
 
+    $virtualDisplaySetup = Join-Path $ScriptDir 'install-sudovda.ps1'
+    if (Test-Path -LiteralPath $virtualDisplaySetup) {
+        Write-LogMessage -Message 'Setting up the SudoVDA virtual display driver' -Level 'Step'
+        try {
+            & $virtualDisplaySetup -InstallDir $RootDir
+        } catch {
+            Write-LogMessage -Message "Virtual display driver setup failed: $($_.Exception.Message)" -Level 'Error'
+            exit 1
+        }
+        Write-LogMessage -Message 'Setting up VB-CABLE by VB-Audio (donationware, vb-cable.com)' -Level 'Step'
+        try {
+            $restartForAudio = & (Join-Path $ScriptDir 'install-vb-cable.ps1') -InstallDir $RootDir
+        } catch {
+            Write-LogMessage -Message "Virtual microphone setup failed: $($_.Exception.Message)" -Level 'Error'
+            exit 1
+        }
+    }
+
     # 3. Add firewall rules
     $currentStep++
     Write-Progress `
@@ -602,6 +460,9 @@ if ($Action -eq "install") {
         }
     }
 
+    if ($restartForAudio) {
+        exit 3010
+    }
 } elseif ($Action -eq "uninstall") {
     Write-FramedText `
         -Message "🗑️  Sunshine Uninstallation Script" `

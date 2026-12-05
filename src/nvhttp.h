@@ -7,9 +7,12 @@
 
 // standard includes
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -122,6 +125,15 @@ namespace nvhttp {
   };
 
   /**
+   * @brief Shared result used to return the completed pairing outcome to a PIN submitter.
+   */
+  struct pairing_completion_t {
+    std::condition_variable condition;  ///< Wakes the REST request when pairing finishes.
+    std::mutex mutex;  ///< Protects the completion result.
+    std::optional<bool> result;  ///< Final pairing result, or no value while the handshake is pending.
+  };
+
+  /**
    * @brief Pairing handshake state exchanged with a Moonlight client.
    */
   struct pair_session_t {
@@ -136,6 +148,7 @@ namespace nvhttp {
 
     std::string serversecret = {};  ///< Server pairing secret.
     std::string serverchallenge = {};  ///< Server challenge sent during pairing.
+    std::shared_ptr<pairing_completion_t> completion = std::make_shared<pairing_completion_t>();  ///< Result shared with the REST request waiting for the handshake.
 
     struct {
       util::Either<
@@ -206,6 +219,23 @@ namespace nvhttp {
    * @return Status describing whether the session was inserted.
    */
   pair_session_insert_e insert_pair_session(pair_session_t sess, std::string &pairing_id);
+
+  /**
+   * @brief Evict an abandoned in-progress pairing session for a client.
+   *
+   * A fresh `getservercert` request means the client abandoned its previous handshake and
+   * started over: the phase machine never accepts `getservercert` twice for one session, so
+   * the old handshake cannot resume. Evicting it lets the retry proceed instead of failing
+   * with 409 until the session expires. Sessions still waiting for operator PIN approval
+   * (`last_phase == NONE`) are left untouched, so a pending approval cannot be displaced
+   * by a stray `getservercert`. Eviction completes the old session as failed, waking any
+   * PIN submitter waiting on it, and orphans no live HTTP response: the response is
+   * consumed when PIN approval advances the session past the certificate phase.
+   *
+   * @param unique_id Client-provided pairing-session identifier.
+   * @return `true` when an in-progress session was evicted.
+   */
+  bool evict_abandoned_pair_session(const std::string &unique_id);
 
   /**
    * @brief Remove pairing sessions whose completion deadline has passed.
@@ -303,12 +333,13 @@ namespace nvhttp {
    * @param pairing_id Unguessable identifier of the pairing request to approve.
    * @param pin The user supplied pin.
    * @param name The user supplied name.
-   * @return `true` if the pin is correct, `false` otherwise.
+   * @return `true` if Moonlight proves the PIN by completing the handshake, `false` otherwise.
+   * @note The handshake wait uses the configured `ping_timeout` and never exceeds the pairing session deadline.
    * @examples
    * bool pin_status = nvhttp::pin("0123456789abcdef0123456789abcdef", "1234", "laptop");
    * @examples_end
    */
-  bool pin(std::string_view pairing_id, std::string pin, std::string name);
+  bool pin(std::string_view pairing_id, const std::string &pin, std::string name);
 
   /**
    * @brief Remove single client.
@@ -353,6 +384,13 @@ namespace nvhttp {
    */
   void erase_all_clients();
 
+  /**
+   * @brief Get codec mode flags.
+   *
+   * @return Moonlight codec capability bitmask for the currently probed encoders.
+   */
+  uint32_t get_codec_mode_flags();
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Test-only accessors for paired-client authorization state.
@@ -371,6 +409,20 @@ namespace nvhttp {
       const std::function<void()> &configure_display,
       const std::function<bool()> &create_virtual_display,
       const std::function<int()> &probe_encoders
+    );
+
+    /**
+     * @brief Create the production HTTPS server with its app asset endpoint and expose its callback lifetime guard.
+     *
+     * @param certificate_file Path to the server certificate PEM file.
+     * @param private_key_file Path to the matching private key PEM file.
+     * @param handler_scope Receives the scope runner that prevents destruction during callbacks.
+     * @return HTTPS server ready for test endpoint configuration.
+     */
+    std::unique_ptr<SimpleWeb::ServerBase<SunshineHTTPS>> make_https_server(
+      const std::string &certificate_file,
+      const std::string &private_key_file,
+      std::shared_ptr<SimpleWeb::ScopeRunner> &handler_scope
     );
 
     /**
@@ -398,6 +450,14 @@ namespace nvhttp {
      * @return Persistent UUID for the added client, or an empty string when invalid.
      */
     std::string add_client(const std::string &name, std::string cert, bool enabled);
+
+    /**
+     * @brief Duplicate a paired-client record to simulate legacy conflicting state.
+     *
+     * @param uuid Persistent UUID of the record to duplicate.
+     * @return `true` when the source record was found and duplicated.
+     */
+    bool duplicate_client(std::string_view uuid);
 
     /**
      * @brief Run the production certificate authorization checks against PEM input.
@@ -428,6 +488,15 @@ namespace nvhttp {
     std::optional<std::pair<std::string, std::string>> verified_client(
       const boost::asio::ip::tcp::endpoint &endpoint
     );
+
+    /**
+     * @brief Complete and remove a pairing session without running the protocol phases.
+     *
+     * @param pairing_id Operator approval identifier of the test session.
+     * @param success Pairing result delivered to the waiting PIN submitter.
+     * @return `true` when the session was found and completed.
+     */
+    bool complete_pairing(std::string_view pairing_id, bool success);
 
     /**
      * @brief Reload paired-client authorization state from the configured state file.

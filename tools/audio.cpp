@@ -5,6 +5,7 @@
 #define INITGUID
 
 // platform includes
+#include <array>
 #include <Audioclient.h>
 #include <iostream>
 #include <locale>
@@ -14,6 +15,9 @@
 // local includes
 #include "src/platform/windows/utf_utils.h"
 #include "src/utility.h"
+
+// Keep the Windows PolicyConfig declarations after the platform headers.
+#include "src/platform/windows/PolicyConfig.h"
 
 DEFINE_PROPERTYKEY(PKEY_Device_DeviceDesc, 0xa45c254e, 0xdf1c, 0x4efd, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0, 2);  // DEVPROP_TYPE_STRING
 DEFINE_PROPERTYKEY(PKEY_Device_FriendlyName, 0xa45c254e, 0xdf1c, 0x4efd, 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0, 14);  // DEVPROP_TYPE_STRING
@@ -34,17 +38,17 @@ namespace audio {
     CoTaskMemFree(static_cast<LPVOID>(p));
   }
 
-  using device_enum_t = util::safe_ptr<IMMDeviceEnumerator, Release<IMMDeviceEnumerator>>;
-  using collection_t = util::safe_ptr<IMMDeviceCollection, Release<IMMDeviceCollection>>;
-  using prop_t = util::safe_ptr<IPropertyStore, Release<IPropertyStore>>;
-  using device_t = util::safe_ptr<IMMDevice, Release<IMMDevice>>;
-  using audio_client_t = util::safe_ptr<IAudioClient, Release<IAudioClient>>;
-  using audio_capture_t = util::safe_ptr<IAudioCaptureClient, Release<IAudioCaptureClient>>;
-  using wave_format_t = util::safe_ptr<WAVEFORMATEX, co_task_free<WAVEFORMATEX>>;
+  using device_enum_t = util::safe_ptr<IMMDeviceEnumerator, &Release<IMMDeviceEnumerator>>;
+  using collection_t = util::safe_ptr<IMMDeviceCollection, &Release<IMMDeviceCollection>>;
+  using prop_t = util::safe_ptr<IPropertyStore, &Release<IPropertyStore>>;
+  using device_t = util::safe_ptr<IMMDevice, &Release<IMMDevice>>;
+  using audio_client_t = util::safe_ptr<IAudioClient, &Release<IAudioClient>>;
+  using audio_capture_t = util::safe_ptr<IAudioCaptureClient, &Release<IAudioCaptureClient>>;
+  using wave_format_t = util::safe_ptr<WAVEFORMATEX, &co_task_free<WAVEFORMATEX>>;
 
-  using wstring_t = util::safe_ptr<WCHAR, co_task_free<WCHAR>>;
+  using wstring_t = util::safe_ptr<WCHAR, &co_task_free<WCHAR>>;
 
-  using handle_t = util::safe_ptr_v2<void, BOOL, CloseHandle>;
+  using handle_t = util::safe_ptr_v2<void, BOOL, &CloseHandle>;
 
   class prop_var_t {
   public:
@@ -59,50 +63,71 @@ namespace audio {
     PROPVARIANT prop;
   };
 
+  /**
+   * @brief Speaker layout available for audio device probing.
+   */
   struct format_t {
-    std::string_view name;
-    int channels;
-    int channel_mask;
-  } formats[] {
-    {"Mono"sv,
-     1,
-     SPEAKER_FRONT_CENTER},
-    {"Stereo"sv,
-     2,
-     SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT},
-    {"Quadraphonic"sv,
-     4,
-     SPEAKER_FRONT_LEFT |
-       SPEAKER_FRONT_RIGHT |
-       SPEAKER_BACK_LEFT |
-       SPEAKER_BACK_RIGHT},
-    {"Surround 5.1 (Side)"sv,
-     6,
-     SPEAKER_FRONT_LEFT |
-       SPEAKER_FRONT_RIGHT |
-       SPEAKER_FRONT_CENTER |
-       SPEAKER_LOW_FREQUENCY |
-       SPEAKER_SIDE_LEFT |
-       SPEAKER_SIDE_RIGHT},
-    {"Surround 5.1 (Back)"sv,
-     6,
-     SPEAKER_FRONT_LEFT |
-       SPEAKER_FRONT_RIGHT |
-       SPEAKER_FRONT_CENTER |
-       SPEAKER_LOW_FREQUENCY |
-       SPEAKER_BACK_LEFT |
-       SPEAKER_BACK_RIGHT},
-    {"Surround 7.1"sv,
-     8,
-     SPEAKER_FRONT_LEFT |
-       SPEAKER_FRONT_RIGHT |
-       SPEAKER_FRONT_CENTER |
-       SPEAKER_LOW_FREQUENCY |
-       SPEAKER_BACK_LEFT |
-       SPEAKER_BACK_RIGHT |
-       SPEAKER_SIDE_LEFT |
-       SPEAKER_SIDE_RIGHT}
+    std::string_view name;  ///< Display name of the speaker layout.
+    int channels;  ///< Number of channels in the layout.
+    int channel_mask;  ///< Windows speaker-position mask.
   };
+
+  /**
+   * @brief Speaker layouts tested when probing an audio device.
+   */
+  const std::array<format_t, 6> formats {{
+    {
+      "Mono"sv,
+      1,
+      SPEAKER_FRONT_CENTER,
+    },
+    {
+      "Stereo"sv,
+      2,
+      SPEAKER_FRONT_LEFT |
+        SPEAKER_FRONT_RIGHT,
+    },
+    {
+      "Quadraphonic"sv,
+      4,
+      SPEAKER_FRONT_LEFT |
+        SPEAKER_FRONT_RIGHT |
+        SPEAKER_BACK_LEFT |
+        SPEAKER_BACK_RIGHT,
+    },
+    {
+      "Surround 5.1 (Side)"sv,
+      6,
+      SPEAKER_FRONT_LEFT |
+        SPEAKER_FRONT_RIGHT |
+        SPEAKER_FRONT_CENTER |
+        SPEAKER_LOW_FREQUENCY |
+        SPEAKER_SIDE_LEFT |
+        SPEAKER_SIDE_RIGHT,
+    },
+    {
+      "Surround 5.1 (Back)"sv,
+      6,
+      SPEAKER_FRONT_LEFT |
+        SPEAKER_FRONT_RIGHT |
+        SPEAKER_FRONT_CENTER |
+        SPEAKER_LOW_FREQUENCY |
+        SPEAKER_BACK_LEFT |
+        SPEAKER_BACK_RIGHT,
+    },
+    {
+      "Surround 7.1"sv,
+      8,
+      SPEAKER_FRONT_LEFT |
+        SPEAKER_FRONT_RIGHT |
+        SPEAKER_FRONT_CENTER |
+        SPEAKER_LOW_FREQUENCY |
+        SPEAKER_BACK_LEFT |
+        SPEAKER_BACK_RIGHT |
+        SPEAKER_SIDE_LEFT |
+        SPEAKER_SIDE_RIGHT,
+    },
+  }};
 
   void set_wave_format(audio::wave_format_t &wave_format, const format_t &format) {
     wave_format->nChannels = format.channels;
@@ -243,11 +268,25 @@ int main(int argc, char *argv[]) {
     CoUninitialize();
   });
 
-  if (argc > 1) {
+  const bool show_defaults = argc == 2 && argv[1] == "--get-defaults"sv;
+  if (argc == 4 && argv[1] == "--set-default"sv) {
+    const std::string_view role = argv[2];
+    const auto id = utf_utils::from_utf8(argv[3]);
+    if (role.size() != 1 || role[0] < '0' || role[0] > '2' || id.empty()) {
+      return 2;
+    }
+    util::safe_ptr<IPolicyConfig, audio::Release<IPolicyConfig>> policy;
+    if (FAILED(CoCreateInstance(CLSID_CPolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **) &policy))) {
+      return 1;
+    }
+    return FAILED(policy->SetDefaultEndpoint(id.c_str(), static_cast<ERole>(role[0] - '0'))) ? 1 : 0;
+  }
+
+  if (argc > 1 && !show_defaults) {
     device_state_filter = 0;
   }
 
-  for (auto x = 1; x < argc; ++x) {
+  for (auto x = 1; x < argc && !show_defaults; ++x) {
     for (auto p = argv[x]; *p != '\0'; ++p) {
       if (*p == ' ') {
         *p = '-';
@@ -285,6 +324,19 @@ int main(int argc, char *argv[]) {
     std::cout << "Couldn't create Device Enumerator: [0x"sv << util::hex(status).to_string_view() << ']' << std::endl;
 
     return -1;
+  }
+
+  if (show_defaults) {
+    for (const auto flow : {eRender, eCapture}) {
+      for (const auto role : {eConsole, eMultimedia, eCommunications}) {
+        audio::device_t device;
+        audio::wstring_t id;
+        if (SUCCEEDED(device_enum->GetDefaultAudioEndpoint(flow, role, &device)) && SUCCEEDED(device->GetId(&id))) {
+          std::cout << static_cast<int>(role) << ' ' << utf_utils::to_utf8(id.get()) << '\n';
+        }
+      }
+    }
+    return 0;
   }
 
   audio::collection_t collection;

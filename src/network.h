@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -37,7 +38,7 @@ namespace net {
   /**
    * @brief Owning ENet host pointer released with `enet_host_destroy`.
    */
-  using host_t = util::safe_ptr<ENetHost, free_host>;
+  using host_t = util::safe_ptr<ENetHost, &free_host>;
   /**
    * @brief Raw ENet peer handle owned by an ENet host.
    */
@@ -45,7 +46,7 @@ namespace net {
   /**
    * @brief Owning ENet packet pointer released with `enet_packet_destroy`.
    */
-  using packet_t = util::safe_ptr<ENetPacket, enet_packet_destroy>;
+  using packet_t = util::safe_ptr<ENetPacket, &enet_packet_destroy>;
 
   /**
    * @brief Enumerates supported net options.
@@ -98,11 +99,32 @@ namespace net {
   host_t host_create(af_e af, ENetAddress &addr, std::uint16_t port);
 
   /**
+   * @brief Fill an ENet address from a host string and port.
+   *
+   * Numeric IPv4 and IPv6 addresses are converted directly, so wildcard addresses such as `::` work even when the
+   * host has no non-loopback address of that family. Host names are resolved through ENet.
+   *
+   * @param addr ENet address to fill.
+   * @param host Numeric address or host name.
+   * @param port UDP port number.
+   * @return `true` if the address was filled, `false` if the host could not be resolved.
+   */
+  bool set_enet_address(ENetAddress &addr, const std::string &host, std::uint16_t port);
+
+  /**
    * @brief Convert a config address-family string to the matching enum.
    * @param view The config option value.
    * @return Address-family enum represented by the string.
    */
   af_e af_from_enum_string(const std::string_view &view);
+
+  /**
+   * @brief Get the effective address family for listening sockets.
+   * @details An IPv4 bind address narrows dual-stack mode to IPv4 so the socket protocol matches the bind endpoint.
+   * @param af Configured address family.
+   * @return IPv4 for a valid IPv4 bind address in dual-stack mode, or `af` otherwise.
+   */
+  af_e get_effective_address_family(af_e af);
 
   /**
    * @brief Get the wildcard binding address for a given address family.
@@ -117,6 +139,13 @@ namespace net {
    * @return The configured bind address or wildcard if not configured.
    */
   std::string get_bind_address(af_e af);
+
+  /**
+   * @brief Get the configured bind address formatted as a URL host.
+   * @details IPv6 addresses are enclosed in brackets. An empty bind address is represented as `localhost`.
+   * @return URL host for links to services bound by Sunshine.
+   */
+  std::string get_bind_address_url_host();
 
   /**
    * @brief Convert an address to a normalized form.

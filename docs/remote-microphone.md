@@ -29,6 +29,15 @@ describes how an output becomes an input available to other apps.
 
 ## Windows routing
 
+The fork's Windows AMD64 installer configures the `vb_cable` sink when
+`microphone_sink` has no saved value. It includes the original VB-CABLE driver
+package by [VB-Audio](https://www.vb-cable.com/). VB-CABLE is donationware and
+participation is welcome. Windows may need a restart after driver installation.
+Select **CABLE Output (VB-Audio Virtual Cable)** as the microphone in the
+receiving app and enable microphone forwarding in VoidLink.
+
+For a different Windows audio route:
+
 1. Set up a dedicated virtual playback and recording pair. For Voicemeeter,
    route an unused virtual input strip to an unused virtual output bus. Turn
    off its physical output assignments and keep other strips off that bus.

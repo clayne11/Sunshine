@@ -6,13 +6,51 @@
 // Only compile these tests on macOS
 #ifdef __APPLE__
 
+  // test includes
   #include "../../../tests_common.h"
 
+  // standard includes
+  #include <chrono>
+  #include <cstdint>
+  #include <cstring>
+  #include <string>
+  #include <vector>
+
+  // platform includes
   #import <AVFoundation/AVFoundation.h>
   #import <CoreAudio/CATapDescription.h>
   #import <CoreAudio/CoreAudio.h>
   #import <Foundation/Foundation.h>
+  #import <objc/runtime.h>
+
+  // local includes
+  #include <src/audio.h>
   #import <src/platform/macos/av_audio.h>
+  #include <src/platform/macos/misc.h>
+  #include <src/thread_safe.h>
+
+namespace {
+  bool permission_probe_unmuted = false;  ///< Whether the test tap leaves host audio audible.
+  int permission_probe_result = 0;  ///< Simulated Core Audio tap setup result.
+
+  /**
+   * @brief Replace native tap setup while testing the startup permission probe.
+   *
+   * @param audio Temporary capture object created by the permission request.
+   * @param selector Objective-C selector for the intercepted setup call.
+   * @param sample_rate Requested capture sample rate.
+   * @param frame_size Requested audio frame size.
+   * @param channels Requested channel count.
+   * @return Simulated tap setup result.
+   */
+  int test_permission_tap_setup(AVAudio *audio, [[maybe_unused]] SEL selector, UInt32 sample_rate, UInt32 frame_size, UInt8 channels) {
+    permission_probe_unmuted = audio.hostAudioEnabled == YES;
+    EXPECT_EQ(sample_rate, 48000U);
+    EXPECT_EQ(frame_size, 512U);
+    EXPECT_EQ(channels, 2U);
+    return permission_probe_result;
+  }
+}  // namespace
 
   // standard includes
   #include <limits>
@@ -134,6 +172,27 @@ TEST_F(AVAudioTest, UndeterminedMicrophonePermissionRequestsAccess) {
 }
 
 /**
+ * @brief Verify the startup probe never mutes host audio and reports tap failure.
+ */
+TEST(MacosAudioPermissionTest, SystemAudioPermissionProbeUsesUnmutedTemporaryTap) {
+  Method method = class_getInstanceMethod([AVAudio class], @selector(setupSystemTap:frameSize:channels:));
+  ASSERT_NE(method, nullptr);
+  IMP original = method_setImplementation(method, reinterpret_cast<IMP>(test_permission_tap_setup));
+
+  permission_probe_result = 0;
+  permission_probe_unmuted = false;
+  EXPECT_TRUE(platf::request_system_audio_permission());
+  EXPECT_TRUE(permission_probe_unmuted);
+
+  permission_probe_result = -1;
+  permission_probe_unmuted = false;
+  EXPECT_FALSE(platf::request_system_audio_permission());
+  EXPECT_TRUE(permission_probe_unmuted);
+
+  method_setImplementation(method, original);
+}
+
+/**
  * @brief Test that setupMicrophone handles nil device input properly.
  * Verifies the method returns an error code when passed a nil device.
  */
@@ -198,22 +257,23 @@ TEST_F(AVAudioTest, InitializeAudioBuffer) {
     uint32_t avail = 0;
 
     // Test with various channel counts
+    // The ring holds platf::audio_ring_frames (200 ms at 48 kHz) for any channel count
     [avAudio initializeAudioBuffer:1];  // Mono
     EXPECT_NE(avAudio->audioSemaphore, nullptr);
     TPCircularBufferHead(&avAudio->audioSampleBuffer, &avail);
-    EXPECT_GE(avail, 5760);
+    EXPECT_GE(avail, platf::audio_ring_frames * 1 * sizeof(float));
     [avAudio cleanupAudioBuffer];
 
     [avAudio initializeAudioBuffer:2];  // Stereo
     EXPECT_NE(avAudio->audioSemaphore, nullptr);
     TPCircularBufferHead(&avAudio->audioSampleBuffer, &avail);
-    EXPECT_GE(avail, 11520);
+    EXPECT_GE(avail, platf::audio_ring_frames * 2 * sizeof(float));
     [avAudio cleanupAudioBuffer];
 
     [avAudio initializeAudioBuffer:8];  // 7.1 Surround
     EXPECT_NE(avAudio->audioSemaphore, nullptr);
     TPCircularBufferHead(&avAudio->audioSampleBuffer, &avail);
-    EXPECT_GE(avail, 46080);
+    EXPECT_GE(avail, platf::audio_ring_frames * 8 * sizeof(float));
     [avAudio cleanupAudioBuffer];
 
     [avAudio release];
@@ -267,7 +327,7 @@ TEST_F(AVAudioTest, AudioConverterComplexInputProc) {
       }
     }
 
-    AudioConverterInputData inputInfo = {0};
+    AudioConverterInputData inputInfo = {};
     inputInfo.inputData = testData;
     inputInfo.inputFrames = frameCount;
     inputInfo.framesProvided = 0;
@@ -276,7 +336,7 @@ TEST_F(AVAudioTest, AudioConverterComplexInputProc) {
 
     // Test the method
     UInt32 requestedPackets = 128;
-    AudioBufferList bufferList = {0};
+    AudioBufferList bufferList = {};
     // Use a dummy AudioConverterRef (can be null for our test since our implementation doesn't use it)
     AudioConverterRef dummyConverter = nullptr;
     OSStatus result = platf::audioConverterComplexInputProc(dummyConverter, &requestedPackets, &bufferList, nullptr, &inputInfo);
@@ -305,7 +365,7 @@ TEST_F(AVAudioTest, AudioConverterInputProcNoMoreData) {
     UInt32 channels = 2;
     float *testData = (float *) calloc(frameCount * channels, sizeof(float));
 
-    AudioConverterInputData inputInfo = {0};
+    AudioConverterInputData inputInfo = {};
     inputInfo.inputData = testData;
     inputInfo.inputFrames = frameCount;
     inputInfo.framesProvided = frameCount;  // Already provided all frames
@@ -313,7 +373,7 @@ TEST_F(AVAudioTest, AudioConverterInputProcNoMoreData) {
     inputInfo.avAudio = avAudio;
 
     UInt32 requestedPackets = 128;
-    AudioBufferList bufferList = {0};
+    AudioBufferList bufferList = {};
     // Use a dummy AudioConverterRef (can be null for our test since our implementation doesn't use it)
     AudioConverterRef dummyConverter = nullptr;
     OSStatus result = platf::audioConverterComplexInputProc(dummyConverter, &requestedPackets, &bufferList, nullptr, &inputInfo);
@@ -486,7 +546,7 @@ TEST_P(ProcessSystemAudioIOProcTest, ProcessAudioInput) {
     [avAudio initializeAudioBuffer:params.channels];
 
     // Create timestamps
-    AudioTimeStamp timeStamp = {0};
+    AudioTimeStamp timeStamp = {};
     timeStamp.mFlags = kAudioTimeStampSampleTimeValid;
     timeStamp.mSampleTime = 0;
 
@@ -520,7 +580,7 @@ TEST_P(ProcessSystemAudioIOProcTest, ProcessAudioInput) {
     TPCircularBufferTail(&avAudio->audioSampleBuffer, &initialAvailableBytes);
 
     // Create IOProc data structure for the C++ function
-    AVAudioIOProcData procData = {0};
+    AVAudioIOProcData procData = {};
     procData.avAudio = avAudio;
     procData.clientRequestedChannels = params.channels;
     procData.clientRequestedFrameSize = params.frameCount;
@@ -530,7 +590,7 @@ TEST_P(ProcessSystemAudioIOProcTest, ProcessAudioInput) {
     procData.audioConverter = nullptr;  // No conversion needed for most tests
 
     // Create a dummy output buffer (not used in our implementation but required by signature)
-    AudioBufferList dummyOutputBufferList = {0};
+    AudioBufferList dummyOutputBufferList = {};
 
     // Test the systemAudioIOProcWrapper function
     OSStatus result = platf::systemAudioIOProc(0,  // device ID (not used in our logic)
@@ -572,6 +632,103 @@ TEST_P(ProcessSystemAudioIOProcTest, ProcessAudioInput) {
     if (inputBufferList) {
       free(inputBufferList);
     }
+    [avAudio cleanupAudioBuffer];
+    [avAudio release];
+  }
+  @catch (NSException *exception) {
+    FAIL() << "Caught NSException: " << ([exception.reason UTF8String] ?: "unknown reason");
+  }
+}
+
+/**
+ * @brief Test that a full ring's backlog fits the queues between capture, encoder, and sender.
+ *
+ * When the capture thread resumes after a stall, it drains the ring into the encoder's queue faster than the encoder
+ * can keep up, and a full queue drops everything it holds. Hold the encoder and check that nothing is lost.
+ */
+TEST_F(AVAudioTest, RingBacklogFitsEncoderQueue) {
+  @try {
+    const UInt32 frames_per_packet = 240;  // 5 ms at 48 kHz, the packet duration Moonlight requests
+    for (const UInt32 channels : {2U, 6U, 8U}) {
+      AVAudio *avAudio = [[AVAudio alloc] init];
+      [avAudio initializeAudioBuffer:channels];
+
+      // Fill the ring with as many whole packets as it holds, as a stalled capture thread would find it
+      std::vector<float> packet(frames_per_packet * channels, 0.5f);
+      const auto packet_bytes = static_cast<uint32_t>(packet.size() * sizeof(float));
+      std::uint32_t queued = 0;
+      while (TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, packet.data(), packet_bytes)) {
+        ++queued;
+      }
+
+      // Drain it into a queue sized as audio::capture sizes it, with the encoder not running
+      safe::queue_t<std::vector<float>> samples(audio::max_queued_packets);
+      for (std::uint32_t i = 0; i < queued; ++i) {
+        uint32_t available = 0;
+        void *tail = TPCircularBufferTail(&avAudio->audioSampleBuffer, &available);
+        ASSERT_GE(available, packet_bytes);
+        std::memcpy(packet.data(), tail, packet_bytes);
+        TPCircularBufferConsume(&avAudio->audioSampleBuffer, packet_bytes);
+        samples.raise(packet);
+      }
+
+      EXPECT_EQ(samples.take_dropped(), 0U) << channels << " channels, " << queued << " packets";
+      EXPECT_EQ(samples.unsafe().size(), queued) << channels << " channels";
+
+      [avAudio cleanupAudioBuffer];
+      [avAudio release];
+    }
+  }
+  @catch (NSException *exception) {
+    FAIL() << "Caught NSException: " << ([exception.reason UTF8String] ?: "unknown reason");
+  }
+}
+
+/**
+ * @brief Test that the system tap IOProc counts audio it can't write into a full ring.
+ */
+TEST_F(AVAudioTest, SystemAudioIOProcCountsDroppedBytes) {
+  @try {
+    AVAudio *avAudio = [[AVAudio alloc] init];
+    const UInt32 channels = 2;
+    const UInt32 frames = 960;
+    [avAudio initializeAudioBuffer:channels];
+
+    // Fill the ring so the next write can't fit
+    uint32_t space = 0;
+    TPCircularBufferHead(&avAudio->audioSampleBuffer, &space);
+    std::vector<uint8_t> filler(space, 0);
+    ASSERT_TRUE(TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, filler.data(), space));
+    EXPECT_EQ([avAudio takeDroppedBytes], 0U);
+
+    std::vector<float> samples(frames * channels, 0.5f);
+    AudioBufferList input = {};
+    input.mNumberBuffers = 1;
+    input.mBuffers[0].mNumberChannels = channels;
+    input.mBuffers[0].mDataByteSize = (UInt32) (samples.size() * sizeof(float));
+    input.mBuffers[0].mData = samples.data();
+
+    AVAudioIOProcData procData = {};
+    procData.avAudio = avAudio;
+    procData.clientRequestedChannels = channels;
+    procData.clientRequestedFrameSize = frames;
+    procData.clientRequestedSampleRate = 48000;
+    procData.aggregateDeviceChannels = channels;
+    procData.aggregateDeviceSampleRate = 48000;
+
+    AudioTimeStamp timeStamp = {};
+    AudioBufferList output = {};
+    EXPECT_EQ(platf::systemAudioIOProc(0, &timeStamp, &input, &timeStamp, &output, &timeStamp, &procData), noErr);
+
+    // The whole buffer was lost, counted once, and the count resets when read
+    EXPECT_EQ([avAudio takeDroppedBytes], input.mBuffers[0].mDataByteSize);
+    EXPECT_EQ([avAudio takeDroppedBytes], 0U);
+
+    // Once there's room again, writes go through and nothing more is counted
+    TPCircularBufferClear(&avAudio->audioSampleBuffer);
+    EXPECT_EQ(platf::systemAudioIOProc(0, &timeStamp, &input, &timeStamp, &output, &timeStamp, &procData), noErr);
+    EXPECT_EQ([avAudio takeDroppedBytes], 0U);
+
     [avAudio cleanupAudioBuffer];
     [avAudio release];
   }

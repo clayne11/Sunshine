@@ -4,11 +4,15 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <mutex>
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string_view>
+#include <thread>
+#include <vector>
 
 // local includes
 #include "src/config.h"
@@ -17,12 +21,14 @@
 #include "src/platform/common.h"
 #include "src/platform/macos/av_img_t.h"
 #include "src/platform/macos/av_video.h"
-#include "src/platform/macos/capture_image.h"
+#include "src/platform/macos/display_helpers.h"
 #include "src/platform/macos/input_target.h"
-#include "src/platform/macos/misc.h"
-#include "src/platform/macos/nv12_zero_device.h"
-#include "src/platform/macos/sc_capture.h"
 #include "src/platform/macos/virtual_display.h"
+#include "src/platform/macos/misc.h"
+#import "src/platform/macos/sc_capture.h"
+#include "src/platform/macos/sc_capture_loop.h"
+#include "src/platform/macos/vt_encoder.h"
+#include "src/utility.h"
 
 // Avoid conflict between AVFoundation and libavutil both defining AVMediaType
 /**
@@ -58,6 +64,194 @@ namespace platf {
       return colorspace.bit_depth == 10 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     }
 
+    /**
+     * @brief Derive a steady_clock capture timestamp from a sample buffer's presentation timestamp.
+     *
+     * The PTS is on the mach host clock, so back-dating steady_clock::now() by the frame's age on
+     * that clock includes AVFoundation's internal queueing delay in the reported frame latency.
+     * @param sample_buffer Sample buffer received from AVFoundation.
+     * @return Capture timestamp for the frame.
+     */
+    std::chrono::steady_clock::time_point frame_timestamp_from_pts(CMSampleBufferRef sample_buffer) {
+      auto timestamp = std::chrono::steady_clock::now();
+      const CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample_buffer);
+      if (CMTIME_IS_NUMERIC(pts)) {
+        const CMTime frame_age = CMTimeSubtract(CMClockGetTime(CMClockGetHostTimeClock()), pts);
+        const double frame_age_s = CMTimeGetSeconds(frame_age);
+        if (frame_age_s > 0) {
+          timestamp -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(frame_age_s));
+        }
+      }
+      return timestamp;
+    }
+
+    // Upper bound on how long the ScreenCaptureKit capture loop waits for a frame
+    // before reporting a timeout and checking for interrupt requests again.
+    constexpr auto SCKIT_FRAME_POLL_INTERVAL = std::chrono::nanoseconds {std::chrono::seconds {1}} / 60;
+
+    /**
+     * @brief Wrap a captured sample buffer into a Sunshine image.
+     *
+     * @param sample_buffer Sample buffer received from the capture backend.
+     * @param img Image object to populate.
+     * @return `true` when the sample buffer contained a usable pixel buffer.
+     */
+    bool process_frame(CMSampleBufferRef sample_buffer, img_t *img) {
+      auto pixel_buffer = CMSampleBufferGetImageBuffer(sample_buffer);
+      if (!pixel_buffer) {
+        return false;
+      }
+
+      auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sample_buffer);
+      auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
+
+      auto av_img = (av_img_t *) img;
+
+      auto old_data_retainer = std::make_shared<temp_retain_av_img_t>(
+        av_img->sample_buffer,
+        av_img->pixel_buffer,
+        img->data
+      );
+
+      av_img->sample_buffer = new_sample_buffer;
+      av_img->pixel_buffer = new_pixel_buffer;
+      img->data = new_pixel_buffer->data();
+
+      img->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
+      img->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
+      img->row_pitch = CVPixelBufferIsPlanar(new_pixel_buffer->buf) ?
+                         (int) CVPixelBufferGetBytesPerRowOfPlane(new_pixel_buffer->buf, 0) :
+                         (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
+      img->pixel_pitch = img->row_pitch / img->width;
+      img->frame_timestamp = frame_timestamp_from_pts(sample_buffer);
+
+      old_data_retainer = nullptr;
+      return true;
+    }
+
+    /**
+     * @brief Synthesize a blank frame for capture backends that only deliver frames on screen changes.
+     *
+     * @param img Image object to populate.
+     * @param width Frame width in pixels.
+     * @param height Frame height in pixels.
+     * @param pixel_format Pixel format of the synthesized frame.
+     * @param backend_name Capture backend name used in log messages.
+     * @return 0 on success; nonzero on failure.
+     */
+    int make_dummy_img(img_t *img, int width, int height, OSType pixel_format, std::string_view backend_name) {
+      CVPixelBufferRef pixel_buffer = nullptr;
+      NSDictionary *attrs = @{
+        (NSString *) kCVPixelBufferIOSurfacePropertiesKey: @ {},
+      };
+
+      auto status = CVPixelBufferCreate(
+        kCFAllocatorDefault,
+        width,
+        height,
+        pixel_format,
+        (__bridge CFDictionaryRef) attrs,
+        &pixel_buffer
+      );
+
+      if (status != kCVReturnSuccess || !pixel_buffer) {
+        BOOST_LOG(error) << backend_name << " dummy_img: failed to create pixel buffer"sv;
+        return 1;
+      }
+
+      display_helpers::fill_black(pixel_buffer);
+
+      CMVideoFormatDescriptionRef format_desc = nullptr;
+      status = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pixel_buffer, &format_desc);
+      if (status != noErr || !format_desc) {
+        CVPixelBufferRelease(pixel_buffer);
+        BOOST_LOG(error) << backend_name << " dummy_img: failed to create format description"sv;
+        return 1;
+      }
+
+      CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
+      CMSampleBufferRef sample_buffer = nullptr;
+      status = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, pixel_buffer, YES, nullptr, nullptr, format_desc, &timing, &sample_buffer);
+      CFRelease(format_desc);
+
+      if (status != noErr || !sample_buffer) {
+        CVPixelBufferRelease(pixel_buffer);
+        BOOST_LOG(error) << backend_name << " dummy_img: failed to create sample buffer"sv;
+        return 1;
+      }
+
+      auto ret = process_frame(sample_buffer, img) ? 0 : 1;
+      CFRelease(sample_buffer);
+      CVPixelBufferRelease(pixel_buffer);
+
+      return ret;
+    }
+
+    /**
+     * @brief Frame source adapter exposing an SCCapture controller to the capture loop.
+     */
+    class sc_frame_source_t: public sckit::frame_source_t {
+    public:
+      /**
+       * @brief Wrap a capture controller.
+       *
+       * @param capture Controller owned by the display; it must outlive the adapter.
+       */
+      explicit sc_frame_source_t(SCCapture *capture):
+          capture(capture) {
+      }
+
+      ~sc_frame_source_t() override {
+        release_frame_signal();
+      }
+
+      bool start() override {
+        if (![capture captureVideo]) {
+          BOOST_LOG(error) << "SCCapture failed to start the capture stream"sv;
+          return false;
+        }
+
+        frame_signal = capture.frameSignal;
+        if (!frame_signal) {
+          BOOST_LOG(error) << "SCCapture failed to create frame signal"sv;
+          [capture stopCapture];
+          return false;
+        }
+        dispatch_retain(frame_signal);
+        return true;
+      }
+
+      void wait_frame(std::chrono::nanoseconds timeout) override {
+        dispatch_semaphore_wait(frame_signal, dispatch_time(DISPATCH_TIME_NOW, timeout.count()));
+      }
+
+      [[nodiscard]] bool stopped() const override {
+        return capture.streamFailed;
+      }
+
+      CMSampleBufferRef copy_latest_sample_buffer() override {
+        return [capture copyLatestSampleBuffer];
+      }
+
+      void stop() override {
+        [capture stopCapture];
+        release_frame_signal();
+      }
+
+    private:
+      /**
+       * @brief Drop the retained frame semaphore, if any.
+       */
+      void release_frame_signal() {
+        if (frame_signal) {
+          dispatch_release(frame_signal);
+          frame_signal = nullptr;
+        }
+      }
+
+      SCCapture *capture;  ///< Borrowed capture controller.
+      dispatch_semaphore_t frame_signal {};  ///< Frame-arrival semaphore, retained while the stream runs.
+    };
   }  // namespace
 
   /**
@@ -74,6 +268,7 @@ namespace platf {
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
       auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+        const auto frame_timestamp = frame_timestamp_from_pts(sampleBuffer);
         auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
         auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
 
@@ -99,6 +294,7 @@ namespace platf {
         img_out->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
         img_out->row_pitch = (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
         img_out->pixel_pitch = img_out->row_pitch / img_out->width;
+        img_out->frame_timestamp = frame_timestamp;
 
         old_data_retainer = nullptr;
 
@@ -137,12 +333,6 @@ namespace platf {
         av_capture.pixelFormat = kCVPixelFormatType_32BGRA;
 
         return std::make_unique<avcodec_encode_device_t>();
-      } else if (pix_fmt == pix_fmt_e::nv12 || pix_fmt == pix_fmt_e::p010) {
-        auto device = std::make_unique<nv12_zero_device>();
-
-        device->init(static_cast<void *>(av_capture), pix_fmt, setResolution, setPixelFormat);
-
-        return device;
       } else {
         BOOST_LOG(error) << "Unsupported Pixel Format."sv;
         return nullptr;
@@ -151,50 +341,75 @@ namespace platf {
 
     /**
      * @brief Populate a fallback image when real capture data is unavailable.
-     * @details Allocates and fills a local CoreVideo image without starting an
-     *          AVFoundation capture output, so encoder probing cannot wait on
-     *          a display that disappeared during setup.
      *
      * @param img Image or frame object to read from or populate.
      * @return Capture status reported to the streaming pipeline.
      */
     int dummy_img(img_t *img) override {
-      if (!img || !platf::is_screen_capture_allowed()) {
+      if (!platf::is_screen_capture_allowed()) {
+        // If we don't have the screen capture permission, this function will hang
+        // indefinitely without doing anything useful. Exit instead to avoid this.
+        // A non-zero return value indicates failure to the calling function.
         return 1;
       }
-      return macos_capture_image::make_dummy(*img, av_capture.frameWidth, av_capture.frameHeight, av_capture.pixelFormat);
+
+      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+        auto new_sample_buffer = std::make_shared<av_sample_buf_t>(sampleBuffer);
+        auto new_pixel_buffer = std::make_shared<av_pixel_buf_t>(new_sample_buffer->buf);
+
+        auto av_img = (av_img_t *) img;
+
+        auto old_data_retainer = std::make_shared<temp_retain_av_img_t>(
+          av_img->sample_buffer,
+          av_img->pixel_buffer,
+          img->data
+        );
+
+        av_img->sample_buffer = new_sample_buffer;
+        av_img->pixel_buffer = new_pixel_buffer;
+        img->data = new_pixel_buffer->data();
+
+        img->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
+        img->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
+        img->row_pitch = (int) CVPixelBufferGetBytesPerRow(new_pixel_buffer->buf);
+        img->pixel_pitch = img->row_pitch / img->width;
+
+        old_data_retainer = nullptr;
+
+        // returning false here stops capture backend
+        return false;
+      }];
+
+      dispatch_semaphore_wait(signal, DISPATCH_TIME_FOREVER);
+
+      return 0;
     }
 
     /**
-     * A bridge from the pure C++ code of the hwdevice_t class to the pure Objective C code.
+     * @brief Create a native VideoToolbox encode device.
      *
-     * display --> an opaque pointer to an object of this class
-     * width --> the intended capture width
-     * height --> the intended capture height
-     * @param display Display object or identifier associated with the operation.
-     * @param width Frame or display width in pixels.
-     * @param height Frame or display height in pixels.
+     * @param pix_fmt Sunshine pixel format to convert or allocate for.
+     * @return Constructed VideoToolbox encode device object.
      */
-    static void setResolution(void *display, int width, int height) {
-      [static_cast<AVVideo *>(display) setFrameWidth:width frameHeight:height];
-    }
-
-    /**
-     * @brief Set pixel format.
-     *
-     * @param display Display object or identifier associated with the operation.
-     * @param pixelFormat Pixel format.
-     */
-    static void setPixelFormat(void *display, OSType pixelFormat) {
-      static_cast<AVVideo *>(display).pixelFormat = pixelFormat;
+    std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
+      auto *capture = av_capture;
+      return vt::make_encode_device(
+        pix_fmt,
+        [capture](int width, int height) {
+          [capture setFrameWidth:width frameHeight:height];
+        },
+        [capture](int pixel_format) {
+          capture.pixelFormat = pixel_format;
+        }
+      );
     }
   };
 
   /**
-   * @brief ScreenCaptureKit display capture used for session-owned virtual displays.
+   * @brief ScreenCaptureKit-based macOS display capture source.
    */
   struct sc_display_t: public display_t {
-    SCCapture *sc_capture {};  ///< ScreenCaptureKit controller.
+    SCCapture *sc_capture {};  ///< ScreenCaptureKit capture controller.
     CGDirectDisplayID display_id {};  ///< Display ID.
     std::unique_ptr<display_device::DisplayPowerGuardInterface> display_power_guard;  ///< Display power guard.
 
@@ -204,96 +419,80 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      std::mutex callback_mutex;
-      auto *callback_mutex_ptr = &callback_mutex;
-      auto signal = [sc_capture capture:^(CMSampleBufferRef sample_buffer) {
-        const std::lock_guard lock {*callback_mutex_ptr};
-        std::shared_ptr<img_t> img_out;
-        if (!pull_free_image_cb(img_out)) {
-          return false;
-        }
-        if (!macos_capture_image::assign(sample_buffer, *img_out)) {
-          return true;
-        }
-        return push_captured_image_cb(std::move(img_out), true);
-      }];
-      if (!signal) {
-        return capture_e::error;
-      }
+      sc_frame_source_t source {sc_capture};
+      auto &policy = sckit::backend_policy();
 
-      while (dispatch_semaphore_wait(signal, dispatch_time(DISPATCH_TIME_NOW, 250LL * NSEC_PER_MSEC)) != 0) {
-        const std::lock_guard lock {callback_mutex};
-        if (!push_captured_image_cb({}, false)) {
-          break;
+      const auto status = sckit::run_capture_loop(source, policy, push_captured_image_cb, pull_free_image_cb, process_frame, SCKIT_FRAME_POLL_INTERVAL);
+      if (status == capture_e::reinit) {
+        if (policy.stream_start_failed()) {
+          BOOST_LOG(warning) << "SCCapture stream could not be started; reinitializing capture on AVFoundation"sv;
+        } else {
+          BOOST_LOG(warning) << "SCCapture stream stopped unexpectedly; reinitializing capture"sv;
         }
       }
-
-      [sc_capture stopCapture];
-      return sc_capture.captureFailed ? capture_e::error : capture_e::ok;
+      return status;
     }
 
     /**
-     * @brief Allocate an image buffer compatible with ScreenCaptureKit.
+     * @brief Allocate an image buffer compatible with this display backend.
      *
-     * @return Allocated image object.
+     * @return Allocated img object, or null when unavailable.
      */
     std::shared_ptr<img_t> alloc_img() override {
       return std::make_shared<av_img_t>();
     }
 
     /**
-     * @brief Create an encoder device backed by ScreenCaptureKit frames.
+     * @brief Create AVCodec encode device.
      *
      * @param pix_fmt Sunshine pixel format to convert or allocate for.
-     * @return Constructed encode device, or null for an unsupported format.
+     * @return Constructed AVCodec encode device object.
      */
     std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
       if (pix_fmt == pix_fmt_e::yuv420p) {
         sc_capture.pixelFormat = kCVPixelFormatType_32BGRA;
-        return std::make_unique<avcodec_encode_device_t>();
-      }
-      if (pix_fmt == pix_fmt_e::nv12 || pix_fmt == pix_fmt_e::p010) {
-        auto device = std::make_unique<nv12_zero_device>();
-        device->init(static_cast<void *>(sc_capture), pix_fmt, setResolution, setPixelFormat);
-        return device;
-      }
 
-      BOOST_LOG(error) << "Unsupported Pixel Format."sv;
-      return nullptr;
+        return std::make_unique<avcodec_encode_device_t>();
+      } else {
+        BOOST_LOG(error) << "Unsupported Pixel Format."sv;
+        return nullptr;
+      }
     }
 
     /**
-     * @brief Populate a synthetic frame without starting another capture stream.
+     * @brief Create a native VideoToolbox encode device.
      *
-     * @param img Image object to populate.
-     * @return Zero on success, or nonzero when capture is not permitted or allocation fails.
+     * @param pix_fmt Sunshine pixel format to convert or allocate for.
+     * @return Constructed VideoToolbox encode device object.
+     */
+    std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
+      auto *capture = sc_capture;
+      return vt::make_encode_device(
+        pix_fmt,
+        [capture](int width, int height) {
+          [capture setFrameWidth:width frameHeight:height];
+        },
+        [capture](int pixel_format) {
+          capture.pixelFormat = pixel_format;
+        }
+      );
+    }
+
+    /**
+     * @brief Populate a fallback image when real capture data is unavailable.
+     *
+     * @param img Image or frame object to read from or populate.
+     * @return Capture status reported to the streaming pipeline.
      */
     int dummy_img(img_t *img) override {
       if (!platf::is_screen_capture_allowed()) {
+        // A non-zero return value indicates failure to the calling function.
         return 1;
       }
-      return macos_capture_image::make_dummy(*img, sc_capture.frameWidth, sc_capture.frameHeight, sc_capture.pixelFormat);
-    }
 
-    /**
-     * @brief Set ScreenCaptureKit output dimensions.
-     *
-     * @param display ScreenCaptureKit controller.
-     * @param width Frame width in pixels.
-     * @param height Frame height in pixels.
-     */
-    static void setResolution(void *display, int width, int height) {
-      [static_cast<SCCapture *>(display) setFrameWidth:width frameHeight:height];
-    }
-
-    /**
-     * @brief Set the ScreenCaptureKit output pixel format.
-     *
-     * @param display ScreenCaptureKit controller.
-     * @param pixelFormat CoreVideo pixel format.
-     */
-    static void setPixelFormat(void *display, OSType pixelFormat) {
-      static_cast<SCCapture *>(display).pixelFormat = pixelFormat;
+      // ScreenCaptureKit only delivers frames on screen updates, so synthesize a blank frame
+      // instead of waiting for one.
+      return make_dummy_img(img, sc_capture.frameWidth, sc_capture.frameHeight, sc_capture.pixelFormat, "SCCapture"sv);
     }
   };
 
@@ -303,19 +502,14 @@ namespace platf {
       return nullptr;
     }
 
-    virtual_display_state_t virtual_display_state {};
-    ::virtual_display_get_state(&virtual_display_state);
-    const auto virtual_display_id = virtual_display_state.display_id;
-    if (virtual_display_state.requested && virtual_display_id == 0) {
+    virtual_display_state_t virtual_state {};
+    ::virtual_display_get_state(&virtual_state);
+    if (virtual_state.requested && virtual_state.display_id == 0) {
       BOOST_LOG(error) << "The session virtual display is unavailable"sv;
       return nullptr;
     }
-    // Waking the configured physical display would undo exclusive virtual mode.
-    if (virtual_display_id == 0) {
-      BOOST_LOG(debug) << "Waking display for capture selector ["sv << display_name << ']';
-      if (!display_device::wake_display(display_name, 1s)) {
-        BOOST_LOG(debug) << "Display wake attempt did not expose the requested display ["sv << display_name << ']';
-      }
+    if (!virtual_state.requested && !display_device::wake_display(display_name, 1s)) {
+      BOOST_LOG(debug) << "Display wake attempt did not expose the requested display ["sv << display_name << ']';
     }
 
     auto display_power_guard = display_device::keep_display_awake("Sunshine display capture");
@@ -328,8 +522,8 @@ namespace platf {
     // Default to main display
     CGDirectDisplayID display_id = CGMainDisplayID();
 
-    if (virtual_display_id != 0) {
-      display_id = virtual_display_id;
+    if (virtual_state.requested) {
+      display_id = virtual_state.display_id;
     } else if (const auto configured_display_id {parse_display_id(display_name)}) {
       display_id = *configured_display_id;
     } else if (!display_name.empty()) {
@@ -351,18 +545,23 @@ namespace platf {
 
     BOOST_LOG(info) << "Configuring selected display ("sv << display_id << ") to stream"sv;
 
-    if (virtual_display_id != 0) {
-      if (@available(macOS 12.3, *)) {
+    // Prefer ScreenCaptureKit: it composites the cursor into frames server-side, which avoids
+    // an AVCaptureScreenInput bug where a hidden cursor never reappears in the captured frames.
+    if (@available(macOS 12.3, *)) {
+      // A stream start failure steers only this rebuild to AVFoundation; the next display tries
+      // ScreenCaptureKit again.
+      if (sckit::backend_policy().take_stream_start_failure()) {
+        BOOST_LOG(info) << "SCCapture stream failed to start; using AVFoundation for this display"sv;
+      } else if (virtual_state.requested || [SCCapture isAvailable]) {
         auto display = std::make_shared<sc_display_t>();
         display->display_id = display_id;
+        display->display_power_guard = std::move(display_power_guard);
         display->sc_capture = [[SCCapture alloc] initWithDisplay:display_id frameRate:config.framerate];
+
         if (display->sc_capture) {
-          display->display_power_guard = std::move(display_power_guard);
-          macos_input::set_capture_display(display_id);
           display->width = display->sc_capture.frameWidth;
           display->height = display->sc_capture.frameHeight;
-          display->env_width = display->width;
-          display->env_height = display->height;
+          display_helpers::init_display_geometry(*display, display_id);
 
           if (hwdevice_type == platf::mem_type_e::videotoolbox) {
             const auto pixel_format {videotoolbox_pixel_format(config)};
@@ -370,29 +569,30 @@ namespace platf {
             display->sc_capture.pixelFormat = pixel_format;
           }
 
-          BOOST_LOG(info) << "Using ScreenCaptureKit for the session virtual display."sv;
+          macos_input::set_capture_display(display_id);
           return display;
         }
-        BOOST_LOG(warning) << "ScreenCaptureKit virtual display setup failed; falling back to AVFoundation."sv;
+
+        display_power_guard = std::move(display->display_power_guard);
+        BOOST_LOG(error) << "SCCapture setup failed, trying AVFoundation..."sv;
       }
     }
 
     auto display = std::make_shared<av_display_t>();
     display->display_id = display_id;
     display->display_power_guard = std::move(display_power_guard);
-    display->av_capture = [[AVVideo alloc] initWithDisplay:display_id frameRate:config.framerate];
+
+    display_helpers::init_display_geometry(*display, display->display_id);
+
+    display->av_capture = [[AVVideo alloc] initWithDisplay:display->display_id frameRate:config.framerate];
+
     if (!display->av_capture) {
       BOOST_LOG(error) << "Video setup failed."sv;
       return nullptr;
     }
 
-    macos_input::set_capture_display(display_id);
-
     display->width = display->av_capture.frameWidth;
     display->height = display->av_capture.frameHeight;
-    // We also need set env_width and env_height for absolute mouse coordinates
-    display->env_width = display->width;
-    display->env_height = display->height;
 
     if (hwdevice_type == platf::mem_type_e::videotoolbox) {
       const auto pixel_format {videotoolbox_pixel_format(config)};
@@ -400,6 +600,7 @@ namespace platf {
       display->av_capture.pixelFormat = pixel_format;
     }
 
+    macos_input::set_capture_display(display_id);
     return display;
   }
 
@@ -409,15 +610,14 @@ namespace platf {
       return display_names;
     }
 
-    virtual_display_state_t virtual_display_state {};
-    ::virtual_display_get_state(&virtual_display_state);
-    if (virtual_display_state.requested) {
-      if (virtual_display_state.display_id != 0) {
-        display_names.emplace_back(std::to_string(virtual_display_state.display_id));
+    virtual_display_state_t virtual_state {};
+    ::virtual_display_get_state(&virtual_state);
+    if (virtual_state.requested) {
+      if (virtual_state.display_id != 0) {
+        display_names.emplace_back(std::to_string(virtual_state.display_id));
       }
       return display_names;
     }
-
     const auto devices {display_device::enumerate_devices()};
     display_names.reserve(devices.size());
     for (const auto &device : devices) {

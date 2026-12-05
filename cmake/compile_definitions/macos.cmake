@@ -21,7 +21,7 @@ foreach(dir ${MACOS_LINK_DIRECTORIES})
     endif()
 endforeach()
 
-if(NOT BOOST_USE_STATIC AND NOT FETCH_CONTENT_BOOST_USED)
+if(NOT BOOST_USE_STATIC AND NOT CPM_BOOST_USED)
     ADD_DEFINITIONS(-DBOOST_LOG_DYN_LINK)
 endif()
 
@@ -36,6 +36,7 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${CORE_VIDEO_LIBRARY}
         ${FOUNDATION_LIBRARY}
         ${IOKIT_LIBRARY}
+        ${USER_NOTIFICATIONS_LIBRARY}
         ${SCREEN_CAPTURE_KIT_LIBRARY}
         ${VIDEO_TOOLBOX_LIBRARY})
 
@@ -54,31 +55,30 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/capture_image.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_preferences.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_preferences.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.m"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display.mm"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/display_helpers.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/display_helpers.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.m"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/microphone.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/misc.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/misc.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/nv12_zero_device.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/nv12_zero_device.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/publish.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/remote_microphone_sink.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/remote_microphone_sink.mm"
-        "${CMAKE_SOURCE_DIR}/third-party/TPCircularBuffer/TPCircularBuffer.c"
-        "${CMAKE_SOURCE_DIR}/third-party/TPCircularBuffer/TPCircularBuffer.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.mm"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture_loop.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture_loop.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.mm"
+        "${tpcircularbuffer_SOURCE_DIR}/TPCircularBuffer.c"
+        "${tpcircularbuffer_SOURCE_DIR}/TPCircularBuffer.h"
         ${APPLE_ENTITLEMENTS_FILE}
         ${APPLE_PLIST_FILE})
 
 # The virtual-display controller uses ARC for Foundation object ownership.
 set_source_files_properties(
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_display.m"
-        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-
-# The ScreenCaptureKit controller uses ARC for asynchronous framework objects.
-set_source_files_properties(
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture.m"
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

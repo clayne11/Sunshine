@@ -8,10 +8,10 @@ import DisplayDeviceOptions from "./audiovideo/DisplayDeviceOptions.vue";
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
 import Checkbox from "../../Checkbox.vue";
 
-const props = defineProps([
-  'platform',
-  'config',
-])
+const props = defineProps({
+  platform: String,
+  config: Object,
+})
 
 const config = ref(props.config)
 
@@ -44,11 +44,11 @@ const virtualDisplayEnabled = computed(() => {
           </template>
           <template #freebsd>
             <pre>pacmd list-sinks | grep "name:"</pre>
-            <pre>pactl info | grep Source</pre>
+            <pre>pactl list short sinks</pre>
           </template>
           <template #linux>
             <pre>pacmd list-sinks | grep "name:"</pre>
-            <pre>pactl info | grep Source</pre>
+            <pre>pactl list short sinks</pre>
           </template>
           <template #macos>
             <a href="https://github.com/mattingalls/Soundflower" target="_blank">Soundflower</a><br>
@@ -86,6 +86,18 @@ const virtualDisplayEnabled = computed(() => {
               v-model="config.stream_audio"
               default="true"
     ></Checkbox>
+
+    <PlatformLayout :platform="platform">
+      <template #windows>
+        <!-- Externally Managed Audio -->
+        <Checkbox class="mb-3"
+                  id="external_audio"
+                  locale-prefix="config"
+                  v-model="config.external_audio"
+                  default="false"
+        ></Checkbox>
+      </template>
+    </PlatformLayout>
 
     <div v-if="platform === 'macos' || platform === 'windows'" class="mb-3">
       <label for="microphone_sink" class="form-label">{{ $t('config.microphone_sink') }}</label>
@@ -140,6 +152,3 @@ const virtualDisplayEnabled = computed(() => {
 
   </div>
 </template>
-
-<style scoped>
-</style>

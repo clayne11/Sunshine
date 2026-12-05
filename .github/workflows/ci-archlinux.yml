@@ -134,8 +134,12 @@ jobs:
           # Run Xvfb for headless testing
           Xvfb "${DISPLAY}" -screen 0 1024x768x24 &
 
-          # Check PKGBUILD
-          sudo -u builder namcap -i PKGBUILD
+          # Fail the build on PKGBUILD warnings and errors.
+          report=$(sudo -u builder namcap -i PKGBUILD)
+          printf '%s\n' "$report"
+          if grep -qE '^PKGBUILD( \([^)]*\))? [EW]:' <<< "$report"; then
+            exit 1
+          fi
 
           # Export PKGBUILD options so they're available to makepkg
           export _use_cuda="${_use_cuda}"
@@ -168,7 +172,7 @@ jobs:
         if: >-
           always() &&
           (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-Archlinux
           path: |
@@ -190,7 +194,7 @@ jobs:
           ls -la artifacts/
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: build-Archlinux
           path: artifacts/

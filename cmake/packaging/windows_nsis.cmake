@@ -24,6 +24,15 @@ SET(CPACK_NSIS_EXTRA_INSTALL_COMMANDS
           'powershell -ExecutionPolicy Bypass \
           -File \\\"$INSTDIR\\\\scripts\\\\sunshine-setup.ps1\\\" -Action install -Silent'
         install_done:
+        Pop $0
+        StrCmp $0 \\\"0\\\" setup_complete
+        StrCmp $0 \\\"3010\\\" setup_reboot
+        SetErrorLevel 1
+        MessageBox MB_ICONSTOP|MB_OK \\\"Sunshine setup failed. See the installer log for details.\\\" /SD IDOK
+        Abort
+        setup_reboot:
+        SetRebootFlag true
+        setup_complete:
         ")
 
 # Extra uninstall commands

@@ -48,7 +48,7 @@ jobs:
           echo "PROCESSOR_COUNT: $PROCESSOR_COUNT"
 
       - name: Setup FreeBSD
-        uses: vmactions/freebsd-vm@f0552d3b69211736abd97f02ff3d4674c56b73b1  # v1.5.5
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b  # v1.6.0
         with:
           arch: ${{ matrix.arch }}
           cpu: ${{ steps.processor_count.outputs.PROCESSOR_COUNT }}
@@ -64,7 +64,6 @@ jobs:
               audio/pulseaudio \
               devel/boost-all \
               devel/cmake-core \
-              devel/doxygen \
               devel/evdev-proto \
               devel/git \
               devel/libevdev \
@@ -74,7 +73,6 @@ jobs:
               devel/uv \
               devel/qt6-base \
               ftp/curl \
-              graphics/graphviz \
               graphics/libdrm \
               graphics/qt6-svg \
               graphics/shaderc \
@@ -112,7 +110,7 @@ jobs:
               --python "/usr/local/bin/python${PYTHON_VERSION}" \
               --no-python-downloads \
               --no-install-project
-            # uv.lock pins external artifacts; the reviewed vendored glad2 build hook is required.
+            # uv.lock pins the source artifact for MarkupSafe, which has no FreeBSD wheel.
             uv sync "$@"  # NOSONAR(githubactions:S8541, githubactions:S8544)
             set -- \
               --project third-party/lizardbyte-common \
@@ -145,7 +143,7 @@ jobs:
             -B build \
             -G Ninja \
             -S . \
-            -DBUILD_DOCS=ON \
+            -DBUILD_DOCS=OFF \
             -DBUILD_WERROR=OFF \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local \
@@ -159,7 +157,7 @@ jobs:
             -DSUNSHINE_ENABLE_PORTAL=ON \
             -DSUNSHINE_ENABLE_WAYLAND=ON \
             -DSUNSHINE_ENABLE_X11=ON \
-            -DSUNSHINE_PUBLISHER_NAME="${GITHUB_REPOSITORY_OWNER}" \
+            -DSUNSHINE_PUBLISHER_NAME="LizardByte" \
             -DSUNSHINE_PUBLISHER_WEBSITE="https://app.lizardbyte.dev" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://app.lizardbyte.dev/support"
 
@@ -212,18 +210,19 @@ jobs:
 
       - name: Test
         id: test
+        timeout-minutes: 5
         shell: freebsd {0}
         run: |
           set -e
           cd "${GITHUB_WORKSPACE}/build/tests"
 
           export DISPLAY=:1
-          Xvfb ${DISPLAY} -screen 0 1024x768x24 &
+          # Do not reset the server when enumeration closes the last X11 connection.
+          Xvfb ${DISPLAY} -screen 0 1024x768x24 -noreset &
           XVFB_PID=$!
+          trap 'kill "${XVFB_PID}" 2>/dev/null || true; wait "${XVFB_PID}" 2>/dev/null || true' EXIT
 
           ./test_sunshine --gtest_color=yes --gtest_output=xml:test_results.xml
-
-          kill ${XVFB_PID}
 
       - name: Generate gcov report
         id: test_report
@@ -247,7 +246,7 @@ jobs:
         if: >-
           always() &&
           (steps.test_report.outcome == 'success')
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-FreeBSD-${{ matrix.cmake_processor }}
           path: |
@@ -256,7 +255,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: build-FreeBSD-${{ matrix.cmake_processor }}
           path: artifacts/

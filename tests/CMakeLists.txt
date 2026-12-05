@@ -10,8 +10,6 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 endif()
 
-include_directories("${CMAKE_SOURCE_DIR}")
-
 enable_testing()
 
 # Add GoogleTest directory to the project
@@ -32,6 +30,14 @@ if(SUNSHINE_LLVM_COVERAGE)
 else()
     set(CMAKE_CXX_FLAGS "-fprofile-arcs -ftest-coverage -ggdb -O0")
     set(CMAKE_C_FLAGS "-fprofile-arcs -ftest-coverage -ggdb -O0")
+endif()
+
+set(SUNSHINE_TEST_GCOV_ROOT
+        ""
+        CACHE PATH "Relocated source and build root used to process gcov data")
+if(SUNSHINE_TEST_GCOV_ROOT AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(
+            "-fprofile-prefix-map=${CMAKE_SOURCE_DIR}=${SUNSHINE_TEST_GCOV_ROOT}")
 endif()
 
 # Link the libgcov that belongs to the selected compiler. Asking GCC directly
@@ -69,11 +75,17 @@ elseif (NOT APPLE)
 endif ()
 
 set(TEST_DEFINITIONS)  # list will be appended as needed
+set(SUNSHINE_TEST_SOURCE_DIR
+        "${CMAKE_SOURCE_DIR}"
+        CACHE PATH "Source fixture directory used by tests")
+set(SUNSHINE_TEST_RUNTIME_DIR
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        CACHE PATH "Writable runtime fixture directory used by tests")
 
 # this indicates we're building tests in case sunshine needs to adjust some code or add private tests
 list(APPEND TEST_DEFINITIONS SUNSHINE_TESTS)
-list(APPEND TEST_DEFINITIONS SUNSHINE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-list(APPEND TEST_DEFINITIONS SUNSHINE_TEST_BIN_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+list(APPEND TEST_DEFINITIONS SUNSHINE_SOURCE_DIR="${SUNSHINE_TEST_SOURCE_DIR}")
+list(APPEND TEST_DEFINITIONS SUNSHINE_TEST_BIN_DIR="${SUNSHINE_TEST_RUNTIME_DIR}")
 if(SUNSHINE_ENABLE_TRAY)
     list(APPEND TEST_DEFINITIONS TRAY_ENABLE_TEST_HOOKS)
 endif()
@@ -81,7 +93,7 @@ endif()
 # Override SUNSHINE_ASSETS_DIR to use a writable temp directory for tests
 # Remove the existing definition from SUNSHINE_DEFINITIONS to avoid redefinition error
 list(FILTER SUNSHINE_DEFINITIONS EXCLUDE REGEX "^SUNSHINE_ASSETS_DIR=")
-list(APPEND TEST_DEFINITIONS SUNSHINE_ASSETS_DIR="${CMAKE_CURRENT_BINARY_DIR}/test_assets")
+list(APPEND TEST_DEFINITIONS SUNSHINE_ASSETS_DIR="${SUNSHINE_TEST_RUNTIME_DIR}/test_assets")
 
 if(NOT WIN32)
     find_package(Udev 255)  # we need 255+ for udevadm verify
@@ -106,9 +118,9 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
             "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-sunshine.svg"
             COPYONLY)
 
-    if(WIN32)
+    if(WIN32 OR APPLE)
         configure_file(
-                "${CMAKE_SOURCE_DIR}/third-party/libvirtualhid/libvirtualhid.svg"
+                "${libvirtualhid_SOURCE_DIR}/libvirtualhid.svg"
                 "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/logo-libvirtualhid.svg"
                 COPYONLY)
     endif()
@@ -125,14 +137,22 @@ if(SUNSHINE_ENABLE_TRAY AND (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux
                 COPYONLY)
     endforeach()
 
+    if(APPLE)
+        foreach(icon IN ITEMS sunshine playing pausing locked)
+            configure_file(
+                    "${CMAKE_SOURCE_DIR}/src_assets/macos/tray/macos-tray-${icon}.svg"
+                    "${SUNSHINE_TRAY_TEST_ICON_DESTINATION_DIR}/macos-tray-${icon}.svg"
+                    COPYONLY)
+        endforeach()
+    endif()
+
     add_library(sunshine_tray_test_helpers STATIC
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/notification_utils.cpp
-            ${CMAKE_SOURCE_DIR}/third-party/tray/tests/screenshot_utils.cpp)
+            "${tray_SOURCE_DIR}/tests/notification_utils.cpp"
+            "${tray_SOURCE_DIR}/tests/screenshot_utils.cpp")
     set_target_properties(sunshine_tray_test_helpers PROPERTIES
             CXX_STANDARD 17
             CXX_STANDARD_REQUIRED ON)
-    target_include_directories(sunshine_tray_test_helpers PRIVATE
-            ${CMAKE_SOURCE_DIR}/third-party/tray)
+    target_include_directories(sunshine_tray_test_helpers PUBLIC "${tray_SOURCE_DIR}/tests")
     target_link_libraries(sunshine_tray_test_helpers PRIVATE
             lizardbyte::common)
 
@@ -172,20 +192,50 @@ list(REMOVE_ITEM SUNSHINE_SOURCES ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
         ${SUNSHINE_SOURCES})
+target_include_directories(${PROJECT_NAME} BEFORE PRIVATE "${CMAKE_SOURCE_DIR}")
 
-# Copy files needed for config consistency tests to build directory
-# This ensures both CLI and CLion can access the same files relative to the test executable
+# Copy integration-test fixtures to the build directory.
+# Preserve repository-relative paths for source and installed-test layouts.
 # Using configure_file ensures files are copied when they change between builds
 set(INTEGRATION_TEST_FILES
+    "cmake/compile_definitions/macos.cmake"
+    "cmake/dependencies/Boost_Sunshine.cmake"
+    "cmake/macros/common.cmake"
+    "cmake/prep/options.cmake"
+    "package-lock.cmake"
+    "packaging/linux/Arch/PKGBUILD"
+    "packaging/linux/flatpak/modules/boost.json"
+    "packaging/linux/flatpak/scripts/additional-install.sh"
+    "scripts/linux_build.sh"
     "src/config.cpp"
-    "src_assets/common/assets/web/config.html"
+    "src_assets/common/assets/web/Config.vue"
+    "src_assets/common/assets/web/locale.js"
+    "docs/building.md"
     "docs/configuration.md"
     "docs/getting_started.md"
     "docs/troubleshooting.md"
     "src_assets/common/assets/web/public/assets/locale/en.json"
+    "src_assets/common/assets/web/configs/config_tabs.json"
+    "src_assets/common/assets/web/configs/VirtualKeyCodeSelect.vue"
+    "src_assets/common/assets/web/configs/virtual_key_codes.js"
     "src_assets/common/assets/web/configs/tabs/General.vue"
+    "src_assets/common/assets/web/configs/tabs/Inputs.vue"
+    "src_assets/linux/misc/60-sunshine.conf"
     "src_assets/linux/misc/60-sunshine.rules"
+    "tests/scripts/test_additional_install.sh"
 )
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/packaging/linux/copr/Sunshine.spec")
+    list(APPEND INTEGRATION_TEST_FILES "packaging/linux/copr/Sunshine.spec")
+    list(APPEND TEST_DEFINITIONS SUNSHINE_COPR_SPEC_FIXTURE_AVAILABLE)
+endif()
+
+if(APPLE)
+    list(APPEND INTEGRATION_TEST_FILES
+        ".github/workflows/ci-macos.yml"
+        "scripts/macos_build.sh"
+    )
+endif()
 
 foreach(file ${INTEGRATION_TEST_FILES})
     configure_file(
@@ -241,6 +291,11 @@ target_compile_options(${PROJECT_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSH
 target_link_options(${PROJECT_NAME} PRIVATE ${SUNSHINE_LINK_OPTIONS})
 
 if (WIN32)
+    # Compile the utility test with the SDK 13.1 implementation namespace and headers.
+    set_source_files_properties(unit/test_nvenc_utils.cpp PROPERTIES
+            COMPILE_DEFINITIONS "NVENC_NAMESPACE=nvenc_1301;NVENC_SDK_VERSION=1301"
+            INCLUDE_DIRECTORIES "${NV_CODEC_HEADERS_13_1_INCLUDE_DIR}")
+
     # prefer static libraries since we're linking statically
     # this fixes libcurl linking errors when using non MSYS2 version of CMake
     set_target_properties(${PROJECT_NAME} PROPERTIES LINK_SEARCH_START_STATIC 1)
@@ -256,3 +311,7 @@ if (WIN32)
         )
     endif()
 endif ()
+
+# Exercise the same negotiation implementation used by the client transport.
+target_sources(${PROJECT_NAME} PRIVATE
+        "${moonlight-common-c_SOURCE_DIR}/src/VideoFormats.c")

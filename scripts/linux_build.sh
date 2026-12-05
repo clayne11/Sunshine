@@ -7,17 +7,17 @@ target_cmake_version="4.3.0"
 doxygen_min="1.10.0"
 _doxygen_min="${doxygen_min//\./_}"  # Convert dots to underscores for URL
 doxygen_max="1.12.0"
-default_cuda_version="13.1.1"
-default_cuda_build="590.48.01"
+default_cuda_version="13.5.0"
+default_cuda_system_minor_version="13.1"
 
 # Default value for arguments
 appimage_build=0
 cuda_version="$default_cuda_version"
-cuda_build="$default_cuda_build"
 cuda_patches=0
 cuda_system_package=0
 cuda_system_package_name=""
 force_cuda_runfile=0
+require_local_cuda=0
 num_processors=$(nproc)
 publisher_name="Third Party Publisher"
 publisher_website=""
@@ -33,6 +33,11 @@ step="all"
 # constants
 AARCH64="aarch64"
 DOXYGEN="doxygen"
+readonly DISTRO_ARCH="arch"
+readonly DISTRO_DEBIAN="debian"
+readonly DISTRO_FEDORA="fedora"
+readonly DISTRO_UBUNTU="ubuntu"
+readonly UBUNTU_APPSTREAM_GLIB_REMOVAL_VERSION="26.10"
 
 function setup_cuda_system_package_environment() {
   if [[ "$cuda_system_package" == 1 ]]; then
@@ -47,7 +52,10 @@ function setup_cuda_system_package_environment() {
 }
 
 function cuda_system_toolkit_path() {
-  local cuda_minor_version="${cuda_version%.*}"
+  local cuda_minor_version="$default_cuda_system_minor_version"
+  if [[ "$cuda_system_package_name" =~ ^cuda-toolkit-([0-9]+)-([0-9]+)$ ]]; then
+    cuda_minor_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+  fi
   echo "/usr/local/cuda-${cuda_minor_version}"
 }
 
@@ -56,6 +64,20 @@ function cuda_target_dir() {
     echo "sbsa-linux"
   else
     echo "x86_64-linux"
+  fi
+}
+
+function use_cuda_redistributables() {
+  # Use archives only for toolkit versions with a verified set of pins.
+  [[ "$force_cuda_runfile" == 0 && "$cuda_system_package" == 0 &&
+     "$cuda_version" == "13.5.0" && ( "$architecture" == "x86_64" || "$architecture" == "$AARCH64" ) ]]
+}
+
+function cuda_local_toolkit_path() {
+  if use_cuda_redistributables; then
+    echo "${build_dir}/cuda/redistributables-${cuda_version}"
+  else
+    echo "${build_dir}/cuda"
   fi
 }
 
@@ -68,10 +90,12 @@ function cuda_math_functions_patch_applied() {
     return 1
   fi
 
-  grep -Fq "rsqrt(double x) noexcept (true)" "$math_functions_file" && \
-    grep -Fq "rsqrtf(float x) noexcept (true)" "$math_functions_file" && \
-    grep -Fq "__func__(double rsqrt(double a) noexcept (true));" "$math_functions_file" && \
-    grep -Fq "__func__(float rsqrtf(float a) noexcept (true));" "$math_functions_file"
+  # Newer CUDA headers provide the same glibc fix through this specifier macro.
+  local exception_specifier='(noexcept[[:space:]]*\(true\)|_NV_RSQRT_SPECIFIER)'
+  grep -Eq "rsqrt\(double x\) ${exception_specifier};" "$math_functions_file" && \
+    grep -Eq "rsqrtf\(float x\) ${exception_specifier};" "$math_functions_file" && \
+    grep -Eq "__func__\(double rsqrt\(double a\) ${exception_specifier}\);" "$math_functions_file" && \
+    grep -Eq "__func__\(float rsqrtf\(float a\) ${exception_specifier}\);" "$math_functions_file"
 }
 
 function apply_cuda_patches() {
@@ -127,18 +151,24 @@ function apply_cuda_patches() {
 
 # Reusable function to detect nvcc path
 function detect_nvcc_path() {
-  local nvcc_path=""
+  local nvcc_path
 
-  # First check for system-installed CUDA
-  nvcc_path=$(command -v nvcc 2>/dev/null) || true
-  if [[ -n "$nvcc_path" ]]; then
-    echo "$nvcc_path"
-    return 0
+  if [[ "$force_cuda_runfile" == 0 && "$require_local_cuda" == 0 ]]; then
+    # Keep system-installed CUDA and existing local runfile installs when allowed.
+    if nvcc_path=$(command -v nvcc 2>/dev/null); then
+      echo "$nvcc_path"
+      return 0
+    fi
+    if [[ -f "${build_dir}/cuda/bin/nvcc" ]]; then
+      echo "${build_dir}/cuda/bin/nvcc"
+      return 0
+    fi
   fi
 
-  # Then check for locally installed CUDA in build directory
-  if [[ -f "${build_dir}/cuda/bin/nvcc" ]]; then
-    echo "${build_dir}/cuda/bin/nvcc"
+  # Keep archive and runfile installs separate so --cuda-runfile can override.
+  nvcc_path="$(cuda_local_toolkit_path)/bin/nvcc"
+  if [[ -f "$nvcc_path" ]]; then
+    echo "$nvcc_path"
     return 0
   fi
 
@@ -182,7 +212,7 @@ Options:
   --cuda-patches           Apply cuda patches. Enabled automatically on Ubuntu 26.04.
   --cuda-runfile           Force CUDA installation from the NVIDIA runfile.
   --cuda-system-package=*  The CUDA package to install when system CUDA is enabled.
-                           Default for Ubuntu 26.04 is cuda-toolkit-13-1.
+                           Opt in on Ubuntu 26.04/26.10 instead of downloading the pinned NVIDIA toolkit.
   --num-processors         The number of processors to use for compilation. Default is the value of 'nproc'.
   --publisher-name         The name of the publisher (not developer) of the application.
   --publisher-website      The URL of the publisher's website.
@@ -190,7 +220,7 @@ Options:
                            If you provide a modified version of Sunshine, we kindly request that you use your own url.
   --skip-cleanup           Do not restore the original gcc alternatives, or the math-vector.h file.
   --skip-cuda              Skip CUDA installation.
-  --skip-libva             Skip libva installation. This will automatically be enabled if passing --appimage-build.
+  --skip-libva             Skip libva installation.
   --skip-package           Skip creating DEB, or RPM package.
   --ubuntu-test-repo       Install ppa:ubuntu-toolchain-r/test repo on Ubuntu.
   --step                   Which step(s) to run: deps, cmake, validation, build, package, cleanup, or all (default: all)
@@ -218,7 +248,6 @@ while getopts ":hs-:" opt; do
         help) _usage 0 ;;
         appimage-build)
           appimage_build=1
-          skip_libva=1
           ;;
         cuda-patches)
           cuda_patches=1
@@ -260,6 +289,10 @@ while getopts ":hs-:" opt; do
       echo "Invalid option: -${OPTARG}" 1>&2
       _usage 1
       ;;
+    *)
+      echo "Invalid option: -${OPTARG}" 1>&2
+      _usage 1
+      ;;
   esac
 done
 shift $((OPTIND -1))
@@ -272,6 +305,8 @@ function add_arch_deps() {
     'appstream-glib'
     'avahi'
     'base-devel'
+    'boost'
+    'boost-libs'
     'cmake'
     'curl'
     'doxygen'
@@ -323,7 +358,6 @@ function add_arch_deps() {
 function add_debian_based_deps() {
   dependencies+=(
     "appstream"
-    "appstream-util"
     "bison"  # required if we need to compile doxygen
     "build-essential"
     "cmake"
@@ -365,12 +399,21 @@ function add_debian_based_deps() {
     "qt6-base-dev"
     "systemd"
     "udev"
-    "wget"  # necessary for cuda install with `run` file
+    "wget"  # necessary for CUDA installation
     "xvfb"  # necessary for headless unit testing
   )
 
+  if [[ "$skip_cuda" == 0 ]] && use_cuda_redistributables; then
+    dependencies+=("xz-utils")
+  fi
+
+  # appstream-glib was removed in Ubuntu 26.10; appstreamcli remains available.
+  if [[ "$distro" != "$DISTRO_UBUNTU" ]] || [[ "$version" < "$UBUNTU_APPSTREAM_GLIB_REMOVAL_VERSION" ]]; then
+    dependencies+=("appstream-util")
+  fi
+
   # Ubuntu 22.04 uses a different package name for Qt6 SVG
-  if [[ "$distro" == "ubuntu" ]] && [[ "$version" == "22.04" ]]; then
+  if [[ "$distro" == "$DISTRO_UBUNTU" ]] && [[ "$version" == "22.04" ]]; then
     dependencies+=(
       "libgl-dev"  # OpenGL development headers, needed for qt6-svg
       "libqt6svg6-dev"
@@ -410,6 +453,17 @@ function add_ubuntu_deps() {
   ${sudo_cmd} add-apt-repository universe -y
   add_test_ppa
   add_debian_based_deps
+
+  # Ubuntu 26.04+ provides compatible Boost static libraries in the component development packages.
+  if [[ "$(printf '%s\n' "$version" "26.04" | sort -V | head -n1)" == "26.04" ]]; then
+    dependencies+=(
+      "libboost-filesystem-dev"
+      "libboost-locale-dev"
+      "libboost-log-dev"
+      "libboost-program-options-dev"
+      "libicu-dev"
+    )
+  fi
 
   if [[ "$skip_cuda" == 0 ]] && [[ "$cuda_system_package" == 1 ]]; then
     if [[ -z "$cuda_system_package_name" ]]; then
@@ -471,10 +525,22 @@ function add_fedora_deps() {
     "qt6-qtsvg-devel"
     "rpm-build"  # if you want to build an RPM binary package
     "vulkan-loader-devel"
-    "wget"  # necessary for cuda install with `run` file
+    "wget"  # necessary for CUDA installation
     "which"  # necessary for cuda install with `run` file
     "xorg-x11-server-Xvfb"  # necessary for headless unit testing
   )
+
+  if [[ "$skip_cuda" == 0 ]] && use_cuda_redistributables; then
+    dependencies+=("xz")
+  fi
+
+  # Fedora 44+ provides Boost 1.90 or newer and packages its static libraries separately.
+  if [[ "$version" =~ ^[0-9]+$ ]] && (( version >= 44 )); then
+    dependencies+=(
+      "boost-devel"
+      "boost-static"
+    )
+  fi
 
   if [[ "$skip_libva" == 0 ]]; then
     dependencies+=(
@@ -484,16 +550,79 @@ function add_fedora_deps() {
   return 0
 }
 
+function install_cuda_redistributables() (
+  local cuda_redist_arch="linux-x86_64"
+  if [[ "$architecture" == "${AARCH64}" ]]; then
+    cuda_redist_arch="linux-sbsa"
+  fi
+
+  local cuda_base_url="https://developer.download.nvidia.com/compute/cuda/redist"
+  local staging_dir
+  mkdir -p -- "${build_dir}/cuda"
+  staging_dir=$(mktemp -d "${build_dir}/cuda/.redistributables.XXXXXX")
+  trap 'rm -rf -- "$staging_dir"' EXIT
+
+  local toolkit_dir="${staging_dir}/toolkit"
+  local target_dir
+  target_dir="${toolkit_dir}/targets/$(cuda_target_dir)"
+  mkdir -p -- "$target_dir"
+
+  # Component versions and architecture-specific SHA-256 digests from
+  # https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.0.json
+  # component:version:destination:x86_64_sha256:sbsa_sha256
+  local -a components=(
+    "cuda_nvcc:13.5.37:root:ac41262734f3c62cd75a502081cfae093b03b846d7f9274d8b1eb41f83209b96:0c6756fdda5a4c5159dc5181788bd68c9d261e71d6f299ebb241185e113254a3"
+    "libnvvm:13.5.37:root:8dd4866e387f0ce2259e8dcc91bebdbb59f84c6d4505b3bba46ae91b9a11dd16:6c79308860d5eb47c6dd3693652a4d7cd430050438d31d5f036aa0b19583f2ea"
+    "cccl:13.3.5.0.6:target:5139f641e72df6b0c64ee9e68cabaeafa9a5e36a4b1f7d370a1dc0dac62dd72f:c308969d8ad6de704c3f8be9ccf5ff2c9b40dd6e23b43b6e4057d255779d5ada"
+    "cuda_crt:13.5.37:target:0df5c0ca27392152f370751c82b27ff1ab67661e4810cfc7248e2e03479c9ae0:65d373eead42f1544363027c9ee3e6e6eb223c27743749e84ce1e9595bc71b33"
+    "cuda_cudart:13.5.37:target:26ca1b8963ce1b73e0e77113c711730545cacaaee7233c0526477d96d4c621fe:9da80d6aa87f5bc46971c1343024f30a850aca9aac03da95219880aaf854154f"
+    "cuda_culibos:13.5.25:target:4c03a0e737f474923823687c93b43a0727e424dcbc53eb44fb116995c87df713:78d7ce9b78d69196b85fd1bfae591d7c1537393242c3a39e616ca8dfade68a99"
+    "libnvptxcompiler:13.5.37:target:e92761c2c83fdbe1c582aab568e684371c3023e88b7b4c6fb3d92e3feb160b67:8f5503e8a7ced0e676ce327eb83f5a1650b59f54d66e6cf704d2d4ee9583eb2d"
+  )
+
+  local start_seconds=$SECONDS
+  echo "Installing CUDA ${cuda_version} redistributables (${cuda_redist_arch})"
+  local component name component_version destination sha_x86_64 sha_sbsa sha archive extract_dir url
+  for component in "${components[@]}"; do
+    IFS=: read -r name component_version destination sha_x86_64 sha_sbsa <<< "$component"
+    archive="${name}-${cuda_redist_arch}-${component_version}-archive.tar.xz"
+    sha="$sha_x86_64"
+    if [[ "$architecture" == "${AARCH64}" ]]; then
+      sha="$sha_sbsa"
+    fi
+    extract_dir="$target_dir"
+    if [[ "$destination" == "root" ]]; then
+      extract_dir="$toolkit_dir"
+    fi
+
+    url="${cuda_base_url}/${name}/${cuda_redist_arch}/${archive}"
+    echo "CUDA component URL: ${url}"
+    wget "$url" --max-redirect=0 --progress=bar:force:noscroll -q --show-progress -O "${staging_dir}/${archive}"
+    if ! printf '%s  %s\n' "$sha" "${staging_dir}/${archive}" | sha256sum --check; then
+      exit 1
+    fi
+    tar -xJf "${staging_dir}/${archive}" --directory="$extract_dir" --strip-components=1
+    rm -- "${staging_dir}/${archive}"
+  done
+
+  # nvcc expects this header under the target-specific include directory.
+  mv -- "${toolkit_dir}/include/fatbinary_section.h" "${target_dir}/include/"
+  apply_cuda_patches "$toolkit_dir"
+
+  # Publish the complete directory only after verification and extraction.
+  mv -T -- "$toolkit_dir" "$(cuda_local_toolkit_path)"
+  echo "Installed CUDA redistributables in $((SECONDS - start_seconds)) seconds"
+)
+
 function install_cuda() {
   setup_cuda_system_package_environment
 
   # Check if CUDA is already available
-  if [[ "$force_cuda_runfile" == 1 ]] && [[ -f "${build_dir}/cuda/bin/nvcc" ]]; then
-    apply_cuda_patches "${build_dir}/cuda"
-    return
-  elif [[ "$force_cuda_runfile" == 0 ]] && detect_nvcc_path > /dev/null 2>&1; then
+  if detect_nvcc_path > /dev/null 2>&1; then
     if [[ "$cuda_system_package" == 1 ]]; then
       apply_cuda_patches "$(cuda_system_toolkit_path)"
+    elif [[ "$force_cuda_runfile" == 1 || "$require_local_cuda" == 1 ]]; then
+      apply_cuda_patches "$(cuda_local_toolkit_path)"
     fi
     return
   fi
@@ -503,9 +632,9 @@ function install_cuda() {
     return 1
   fi
 
-  local cuda_override_arg=""
-  if [[ "$distro" == "fedora" ]]; then
-    cuda_override_arg="--override"
+  local cuda_override_args=()
+  if [[ "$distro" == "$DISTRO_FEDORA" ]]; then
+    cuda_override_args+=(--override)
   fi
 
   local cuda_prefix="https://developer.download.nvidia.com/compute/cuda/"
@@ -518,9 +647,9 @@ function install_cuda() {
     # we need to patch the math-vector.h file for aarch64 fedora
     # back up /usr/include/bits/math-vector.h
     math_vector_file=""
-    if [[ "$distro" == "ubuntu" ]] || [[ "$version" == "24.04" ]]; then
+    if [[ "$distro" == "$DISTRO_UBUNTU" ]] || [[ "$version" == "24.04" ]]; then
       math_vector_file="/usr/include/aarch64-linux-gnu/bits/math-vector.h"
-    elif [[ "$distro" == "fedora" ]]; then
+    elif [[ "$distro" == "$DISTRO_FEDORA" ]]; then
       math_vector_file="/usr/include/bits/math-vector.h"
     fi
 
@@ -535,11 +664,16 @@ function install_cuda() {
     fi
   fi
 
-  local url="${cuda_prefix}${cuda_version}/local_installers/cuda_${cuda_version}_${cuda_build}_linux${cuda_suffix}.run"
+  if use_cuda_redistributables; then
+    install_cuda_redistributables
+    return
+  fi
+
+  local url="${cuda_prefix}${cuda_version}/local_installers/cuda_${cuda_version}_linux${cuda_suffix}.run"
   echo "cuda url: ${url}"
   wget "$url" --max-redirect=0 --progress=bar:force:noscroll -q --show-progress -O "${build_dir}/cuda.run"
   chmod a+x "${build_dir}/cuda.run"
-  "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-opengl-libs --no-man-page --no-drm "$cuda_override_arg"
+  "${build_dir}/cuda.run" --silent --toolkit --toolkitpath="${build_dir}/cuda" --no-man-page "${cuda_override_args[@]}"
   rm "${build_dir}/cuda.run"
 
   apply_cuda_patches "${build_dir}/cuda"
@@ -554,11 +688,11 @@ function check_version() {
 
   echo "Checking if $package_name is installed and at least version $min_version"
 
-  if [[ "$distro" == "debian" ]] || [[ "$distro" == "ubuntu" ]]; then
+  if [[ "$distro" == "$DISTRO_DEBIAN" ]] || [[ "$distro" == "$DISTRO_UBUNTU" ]]; then
     installed_version=$(dpkg -s "$package_name" 2>/dev/null | grep '^Version:' | awk '{print $2}')
-  elif [[ "$distro" == "fedora" ]]; then
+  elif [[ "$distro" == "$DISTRO_FEDORA" ]]; then
     installed_version=$(rpm -q --queryformat '%{VERSION}' "$package_name" 2>/dev/null)
-  elif [[ "$distro" == "arch" ]]; then
+  elif [[ "$distro" == "$DISTRO_ARCH" ]]; then
     installed_version=$(pacman -Q "$package_name" | awk '{print $2}' )
   else
     echo "Unsupported Distro"
@@ -586,13 +720,13 @@ function run_step_deps() {
   # Update the package list
   $package_update_command
 
-  if [[ "$distro" == "arch" ]]; then
+  if [[ "$distro" == "$DISTRO_ARCH" ]]; then
     add_arch_deps
-  elif [[ "$distro" == "debian" ]]; then
+  elif [[ "$distro" == "$DISTRO_DEBIAN" ]]; then
     add_debian_deps
-  elif [[ "$distro" == "ubuntu" ]]; then
+  elif [[ "$distro" == "$DISTRO_UBUNTU" ]]; then
     add_ubuntu_deps
-  elif [[ "$distro" == "fedora" ]]; then
+  elif [[ "$distro" == "$DISTRO_FEDORA" ]]; then
     add_fedora_deps
     ${sudo_cmd} dnf group install "development-tools" -y
   fi
@@ -684,12 +818,9 @@ function run_step_cmake() {
 
   # Detect CUDA path using the reusable function
   nvcc_path=""
-  if [[ "$skip_cuda" == 0 ]]; then
-    if [[ "$force_cuda_runfile" == 1 ]] && [[ -f "${build_dir}/cuda/bin/nvcc" ]]; then
-      nvcc_path="${build_dir}/cuda/bin/nvcc"
-    else
-      nvcc_path=$(detect_nvcc_path)
-    fi
+  if [[ "$skip_cuda" == 0 ]] && ! nvcc_path=$(detect_nvcc_path); then
+    echo "CUDA compiler not found. Run the dependency installation step with the same CUDA options."
+    return 1
   fi
 
   #set gcc version based on distros
@@ -757,7 +888,9 @@ function run_step_validation() {
 
   # Run appstream validation, etc.
   appstreamcli validate "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
-  appstream-util validate "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
+  if [[ "$distro" != "$DISTRO_UBUNTU" ]] || [[ "$version" < "$UBUNTU_APPSTREAM_GLIB_REMOVAL_VERSION" ]]; then
+    appstream-util validate "build/dev.lizardbyte.app.Sunshine.metainfo.xml"
+  fi
   desktop-file-validate "build/dev.lizardbyte.app.Sunshine.desktop"
   if [[ "$appimage_build" == 0 ]]; then
     desktop-file-validate "build/dev.lizardbyte.app.Sunshine.terminal.desktop"
@@ -781,9 +914,9 @@ function run_step_package() {
 
   # Create the package
   if [[ "$skip_package" == 0 ]]; then
-    if [[ "$distro" == "debian" ]] || [[ "$distro" == "ubuntu" ]]; then
+    if [[ "$distro" == "$DISTRO_DEBIAN" ]] || [[ "$distro" == "$DISTRO_UBUNTU" ]]; then
       cpack -G DEB --config ./build/CPackConfig.cmake
-    elif [[ "$distro" == "fedora" ]]; then
+    elif [[ "$distro" == "$DISTRO_FEDORA" ]]; then
       cpack -G RPM --config ./build/CPackConfig.cmake
     fi
   fi
@@ -840,103 +973,74 @@ function run_install() {
 # Determine the OS and call the appropriate function
 cat /etc/os-release
 
-if grep -q "Arch Linux" /etc/os-release; then
-  distro="arch"
-  version=""
-  package_update_command="${sudo_cmd} pacman -Syu --noconfirm"
-  package_install_command="${sudo_cmd} pacman -Sy --needed"
-  nvm_node=0
-  gcc_version="14"
-elif grep -q "Debian GNU/Linux 12 (bookworm)" /etc/os-release; then
-  distro="debian"
-  version="12"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="13"
-  nvm_node=0
-elif grep -q "Debian GNU/Linux 13 (trixie)" /etc/os-release; then
-  distro="debian"
-  version="13"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q "PLATFORM_ID=\"platform:f42\"" /etc/os-release; then
-  distro="fedora"
-  version="42"
-  package_update_command="${sudo_cmd} dnf update -y"
-  package_install_command="${sudo_cmd} dnf install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q '^ID=fedora$' /etc/os-release && grep -q '^VERSION_ID=43$' /etc/os-release; then
-  distro="fedora"
-  version="43"
-  package_update_command="${sudo_cmd} dnf update -y"
-  package_install_command="${sudo_cmd} dnf install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q '^ID=fedora$' /etc/os-release && grep -q '^VERSION_ID=44$' /etc/os-release; then
-  distro="fedora"
-  version="44"
-  package_update_command="${sudo_cmd} dnf update -y"
-  package_install_command="${sudo_cmd} dnf install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q '^ID=fedora$' /etc/os-release && grep -q '^VERSION_ID=45$' /etc/os-release; then
-  distro="fedora"
-  version="45"
-  package_update_command="${sudo_cmd} dnf update -y"
-  package_install_command="${sudo_cmd} dnf install -y"
-  cuda_version="13.1.1"
-  cuda_build="590.48.01"
-  gcc_version="15"
-  nvm_node=0
-elif grep -q "Ubuntu 22.04" /etc/os-release; then
-  distro="ubuntu"
-  version="22.04"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="14"
-  nvm_node=1
-elif grep -q "Ubuntu 24.04" /etc/os-release; then
-  distro="ubuntu"
-  version="24.04"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="14"
-  nvm_node=1
-elif grep -q "Ubuntu 25.04" /etc/os-release; then
-  distro="ubuntu"
-  version="25.04"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q "Ubuntu 25.10" /etc/os-release; then
-  distro="ubuntu"
-  version="25.10"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  gcc_version="14"
-  nvm_node=0
-elif grep -q 'VERSION_ID="26.04"' /etc/os-release; then
-  distro="ubuntu"
-  version="26.04"
-  package_update_command="${sudo_cmd} apt-get update"
-  package_install_command="${sudo_cmd} apt-get install -y"
-  cuda_patches=1
-  if [[ "$force_cuda_runfile" == 0 ]]; then
-    cuda_system_package=1
-    if [[ -z "$cuda_system_package_name" ]]; then
-      cuda_system_package_name="cuda-toolkit-13-1"
+# shellcheck disable=SC1091  # trusted system file is unavailable to static analysis
+source /etc/os-release
+distro="$ID"
+version="${VERSION_ID:-}"
+
+case "${distro}:${version}" in
+  "${DISTRO_ARCH}":*)
+    version=""
+    package_update_command="${sudo_cmd} pacman -Syu --noconfirm"
+    package_install_command="${sudo_cmd} pacman -Sy --needed"
+    nvm_node=0
+    gcc_version="15"
+    ;;
+  "${DISTRO_DEBIAN}":12)
+    package_update_command="${sudo_cmd} apt-get update"
+    package_install_command="${sudo_cmd} apt-get install -y"
+    gcc_version="13"
+    nvm_node=0
+    ;;
+  "${DISTRO_DEBIAN}":13)
+    package_update_command="${sudo_cmd} apt-get update"
+    package_install_command="${sudo_cmd} apt-get install -y"
+    gcc_version="14"
+    nvm_node=0
+    ;;
+  "${DISTRO_FEDORA}":42|"${DISTRO_FEDORA}":43|"${DISTRO_FEDORA}":44)
+    package_update_command="${sudo_cmd} dnf update -y"
+    package_install_command="${sudo_cmd} dnf install -y"
+    gcc_version="14"
+    nvm_node=0
+    ;;
+  "${DISTRO_FEDORA}":45)
+    package_update_command="${sudo_cmd} dnf update -y"
+    package_install_command="${sudo_cmd} dnf install -y"
+    gcc_version="15"
+    nvm_node=0
+    ;;
+  "${DISTRO_UBUNTU}":22.04|"${DISTRO_UBUNTU}":24.04)
+    package_update_command="${sudo_cmd} apt-get update"
+    package_install_command="${sudo_cmd} apt-get install -y"
+    gcc_version="14"
+    nvm_node=1
+    ;;
+  "${DISTRO_UBUNTU}":25.04|"${DISTRO_UBUNTU}":25.10)
+    package_update_command="${sudo_cmd} apt-get update"
+    package_install_command="${sudo_cmd} apt-get install -y"
+    gcc_version="14"
+    nvm_node=0
+    ;;
+  "${DISTRO_UBUNTU}":26.04|"${DISTRO_UBUNTU}":26.10)
+    package_update_command="${sudo_cmd} apt-get update"
+    package_install_command="${sudo_cmd} apt-get install -y"
+    if [[ "$version" == "26.04" ]]; then
+      cuda_patches=1
     fi
-  fi
-  gcc_version="14"
-  nvm_node=0
-else
-  echo "Unsupported Distro or Version"
-  exit 1
-fi
+    if [[ "$force_cuda_runfile" == 0 && -n "$cuda_system_package_name" ]]; then
+      cuda_system_package=1
+    else
+      require_local_cuda=1
+    fi
+    gcc_version="14"
+    nvm_node=0
+    ;;
+  *)
+    echo "Unsupported Distro or Version"
+    exit 1
+    ;;
+esac
 
 architecture=$(uname -m)
 

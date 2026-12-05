@@ -7,14 +7,21 @@
 
 #ifdef _WIN32
   #include "src/config.h"
+  #include "src/platform/common.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
   #include "src/rtsp.h"
   #include "src/utility.h"
+  #include "src/video.h"
 
   #include <cstdlib>
   #include <tuple>
   #include <windows.h>
+
+namespace platf::dxgi {
+  /** @brief Initialize Windows capture shaders before the hardware capture test. */
+  int init();
+}
 #endif
 
 TEST(VirtualDisplayOwnership, RejectsInvalidAndCompetingOwners) {
@@ -94,6 +101,7 @@ TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) 
   if (std::getenv("SUNSHINE_TEST_SUDOVDA") == nullptr) {
     GTEST_SKIP() << "Requires an idle Windows host with SudoVDA installed.";
   }
+  ASSERT_EQ(platf::dxgi::init(), 0);
   config::video_t video {};
   video.virtual_display = true;
   auto cleanup = util::fail_guard([] {
@@ -118,6 +126,15 @@ TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) 
     EXPECT_EQ(mode.dmPelsWidth, client.width);
     EXPECT_EQ(mode.dmPelsHeight, client.height);
     EXPECT_TRUE(mode.dmDisplayFrequency == fps || mode.dmDisplayFrequency + 1 == fps);
+    video::config_t capture_config {};
+    capture_config.width = width;
+    capture_config.height = height;
+    capture_config.framerate = fps;
+    auto capture = platf::display(platf::mem_type_e::dxgi, display_device::map_output_name(""), capture_config);
+    ASSERT_TRUE(capture);
+    EXPECT_EQ(capture->width, width);
+    EXPECT_EQ(capture->height, height);
+    capture.reset();
     EXPECT_TRUE(display_device::destroy_virtual_display(client.id));
     EXPECT_FALSE(display_device::virtual_display_capture_name());
   }

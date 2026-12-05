@@ -1,6 +1,6 @@
 # Configuration
 
-@admonition{ Host authority | @htmlonly
+@admonition{ Host authority |:| @htmlonly
 By providing the host authority (URI + port), you can easily open each configuration option in the config UI.
 <br>
 <script src="configuration.js"></script>
@@ -33,6 +33,21 @@ location by modifying the configuration file.
 
 Although it is recommended to use the configuration UI, it is possible manually configure Sunshine by
 editing the `conf` file in a text editor. Use the examples as reference.
+
+The web UI groups these settings into the sidebar categories documented below. Encoder categories are shown only when
+supported on the current platform.
+
+## Permissions on every platform
+
+Open **Troubleshooting > Permissions** in the Web UI to see required and optional access for the current platform.
+The Home page flags verifiable required access that is missing. Sunshine checks for access granted while it is running
+and restarts once after all verifiable required access is available. On Unix, adding a user to a group takes effect only
+after a new login session; Sunshine cannot detect the new group membership in the existing process.
+
+On Linux and FreeBSD, virtual keyboard, mouse, and gamepad input need read and write access to `/dev/uinput` (Linux
+also checks `/dev/input/uinput`). The Web UI shows setup steps if that access is missing. On Windows, Sunshine checks
+whether its account can list and create files in the `config` directory beside the executable. Windows provides no
+consent prompt for directory ACLs, so the Web UI shows setup steps for correcting access.
 
 ## General
 
@@ -310,14 +325,61 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### gamepad_driver
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Controls which virtual gamepad backend Sunshine may use on Windows and macOS. On Windows, the Web UI and
+            startup notification request a choice while this option is not set. If Sunshine detects an active Virtual
+            HID Broker license on Windows, it automatically sets this option to `all` when it is missing.
+            @warning{ViGEmBus has limited gamepad features, supports only Xbox 360 and DualShock 4 emulation, and has
+            reached end of life. Selecting `vigembus` also suppresses Virtual HID Broker startup notifications.}
+            @note{`all` and `vigembus` apply only to Windows. On macOS, an unset value uses Virtual HID Broker.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            not set
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            gamepad_driver = all
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="4">Choices</td>
+        <td>all</td>
+        <td>Windows only: prefer Virtual HID Broker when it is available and licensed, with ViGEmBus as a limited fallback.</td>
+    </tr>
+    <tr>
+        <td>virtualhid</td>
+        <td>Use Virtual HID Broker for gamepads. An active paid license is required; Windows ViGEmBus fallback is disabled.</td>
+    </tr>
+    <tr>
+        <td>vigembus</td>
+        <td>Windows only: use ViGEmBus for gamepads and hide Virtual HID Broker status and licensing details.</td>
+    </tr>
+    <tr>
+        <td>none</td>
+        <td>Disable virtual gamepads on Windows and macOS without changing keyboard or mouse input. Suppress broker and driver choice notices.</td>
+    </tr>
+</table>
+
 ### gamepad
 
 <table>
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The type of gamepad to emulate on the host.
-            @note{This option applies to FreeBSD, Linux, and Windows.}
+            The type of gamepad to emulate on the host. Automatic selection uses the controller type
+            reported by the client. If the type is unknown, Sunshine can select a PlayStation-style
+            controller from reported motion or touchpad support; otherwise it uses an Xbox-style controller.
+            @note{When gamepad_driver is `vigembus` on Windows, only auto, x360, and ds4 are available.}
         </td>
     </tr>
     <tr>
@@ -701,7 +763,6 @@ editing the `conf` file in a text editor. Use the examples as reference.
             for example.
             @tip{See [virtual key codes](https://docs.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)}
             @hint{keybindings needs to have a multiple of two elements.}
-            @note{This option is not available in the UI. A PR would be welcome.}
         </td>
     </tr>
     <tr>
@@ -749,10 +810,11 @@ editing the `conf` file in a text editor. Use the examples as reference.
             **FreeBSD/Linux + pipewire:**
             <br>
             @code{}
-            pactl info | grep Source
-            # in some causes you'd need to use the `Sink` device, if `Source` doesn't work, so try:
-            pactl info | grep Sink
+            pactl list short sinks
             @endcode
+            <br>
+            <br>
+            Copy the sink name (second column) into `audio_sink`.
             <br>
             <br>
             **macOS:**
@@ -835,7 +897,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The exact Core Audio output-device UID on macOS or the exact WASAPI playback endpoint ID on Windows.
+            The exact Core Audio output-device UID on macOS. On Windows, use the exact WASAPI playback endpoint ID
+            or `vb_cable` for the main VB-CABLE playback endpoint.
             An empty value disables microphone forwarding. Select a dedicated virtual playback device and choose
             its corresponding recording device in the app that needs the microphone. Use a separate endpoint
             for host audio capture. Microphone forwarding does not change the default audio devices.
@@ -901,6 +964,40 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
 </table>
 
+### external_audio
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Enables capture-only operation when an external audio router manages application playback.
+            An explicit [audio_sink](#audio_sink) is required; use an endpoint ID when names are ambiguous.
+            Sunshine captures that endpoint directly without changing or restoring Windows default devices
+            or endpoint formats.
+            <br>
+            <br>
+            In this mode, [virtual_sink](#virtual_sink), automatic Steam audio driver installation,
+            and Moonlight's host-playback toggle do not affect routing. Configure local playback and the audio
+            sent to the selected endpoint in your external mixer. If the endpoint is unavailable, audio capture
+            fails rather than falling back to another endpoint. Video streaming can continue without audio.
+            @note{This option is only supported on Windows. Other platforms retain their existing behavior.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            external_audio = enabled
+            audio_sink = My Streaming Mix
+            @endcode</td>
+    </tr>
+</table>
+
 ### adapter_name
 
 <table>
@@ -960,7 +1057,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Select the display number you want to stream.
+            Select the display you want to stream.
             @tip{To find the appropriate values follow these instructions.
             <br>
             <br>
@@ -976,7 +1073,10 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             Info: Detected display: DVI-D-1 (id: 4) connected: false
             @endcode
             It is recommended to use the stable display connector name (text right before the parenthesis, e.g. DP-0) for this value.
-            For wlgrab/x11grab and kmsgrab the numeric id value can also be used.
+            With KMS (kmsgrab) or wlroots (wlgrab), use the exact connector name from the capture backend's monitor list
+            in the Sunshine log. If a numeric setting does not match an enumerated output, Sunshine selects the first
+            detected display instead. Replace the number with the connector name of the intended display.
+            With X11 (x11grab), the numeric id can also be used.
             <br>
             <br>
             **macOS:**
@@ -1052,7 +1152,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td>Example (FreeBSD/Linux)</td>
         <td colspan="2">@code{}
-            output_name = 0
+            output_name = DP-1
             @endcode</td>
     </tr>
     <tr>
@@ -1077,7 +1177,8 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
         <td colspan="2">
             On macOS and Windows, create a temporary virtual display matching the client's requested resolution and
             frame rate. Sunshine removes the display after the last client disconnects or if startup fails.
-            Windows requires an installed, enabled [SudoVDA](https://github.com/ClassicOldSong/Apollo) 0.2 driver.
+            Windows requires an installed, enabled [SudoVDA](https://github.com/SudoMaker/SudoVDA) 0.2 driver.
+            The fork's Windows AMD64 installer includes SudoVDA and enables this option when no value has been set.
             Sunshine uses the virtual display as its capture target. Windows gets a stable monitor identity for each
             paired client. The host captures one display at a time, so each device can use its own mode in turn.
             On macOS 12.3 and later, video capture for a session-owned virtual display uses ScreenCaptureKit. The
@@ -1508,6 +1609,31 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
 </table>
 
+### max_stream_resolution
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            The maximum resolution (formatted as WIDTHxHEIGHT) that Sunshine will stream at. Larger client requests
+            are downscaled, preserving aspect ratio. Lowering this reduces encoding latency on hosts where the
+            encoder cannot keep up with the requested resolution. If empty, the resolution requested by Moonlight
+            is used.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            max_stream_resolution = 2560x1440
+            @endcode</td>
+    </tr>
+</table>
+
 ### minimum_fps_target
 
 <table>
@@ -1601,8 +1727,9 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             and want to restrict Sunshine to a specific one. If not set, Sunshine will bind to all available
             interfaces (0.0.0.0 for IPv4 or :: for IPv6).
             <br><br>
-            <strong>Note:</strong> The address must be valid for the system and must match the address family
-            being used. When using IPv6, you can specify an IPv6 address even with address_family set to "both".
+            <strong>Note:</strong> The address must exist on the host and be compatible with address_family.
+            An IPv4 address works with either "ipv4" or "both"; when used with "both", Sunshine listens only
+            on that IPv4 address. An IPv6 address requires address_family to be set to "both".
         </td>
     </tr>
     <tr>
@@ -1903,6 +2030,32 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
 </table>
 
+### dscp_tagging
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Mark audio and video packets with DSCP priority tags when requested by the client.
+            @tip{Disabling this may help if audio crackles or stutters on Wi-Fi while the network otherwise appears
+            healthy. Some routers handle tagged traffic poorly.}
+            @note{On Windows, disabling this also removes local traffic prioritization.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            dscp_tagging = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ## Config Files
 
 ### file_apps
@@ -2058,6 +2211,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
         <td>Description</td>
         <td colspan="2">
             Percentage of error correcting packets per data packet in each video frame.
+            Set to <code>0</code> to disable forward error correction.
             @warning{Higher values can correct for more network packet loss,
             but at the cost of increasing bandwidth usage.}
         </td>
@@ -2070,7 +2224,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
     <tr>
         <td>Range</td>
-        <td colspan="2">1-255</td>
+        <td colspan="2">0-100</td>
     </tr>
     <tr>
         <td>Example</td>
@@ -2214,6 +2368,88 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
 </table>
 
+### mpeg2_mode
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allows any client implementing the Sunshine codec extension to request MPEG-2/H.262 video streams.
+            Support is unadvertised by default and must be enabled here. Sunshine probes MPEG-2 independently of
+            H.264, preferring the selected backend before trying other available backends. Enabling H.263+ does not
+            displace a working hardware MPEG-2 encoder. Streams using different encoder backends use separate
+            capture workers.
+            @warning{MPEG-2 may be more CPU-intensive to encode than modern hardware-accelerated codecs when hardware
+            encoding is unavailable.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mpeg2_mode = 2
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>preserve modern codec automatic selection and keep MPEG-2 unadvertised</td>
+    </tr>
+    <tr>
+        <td>1</td>
+        <td>do not advertise support for MPEG-2</td>
+    </tr>
+    <tr>
+        <td>2</td>
+        <td>advertise support for MPEG-2/H.262 video after a successful encoder probe</td>
+    </tr>
+</table>
+
+### h263p_mode
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allows any client implementing the Sunshine codec extension to request H.263+ video streams.
+            Support is unadvertised by default and must be enabled here. Sunshine selects and probes its H.263+
+            backend independently of MPEG-2 and modern codecs; H.264 support is not a prerequisite.
+            The stream width and height must both be multiples of four after applying any resolution cap.
+            @warning{H.263+ uses software encoding in Sunshine and may reduce host performance.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            h263p_mode = 2
+            @endcode</td>
+    </tr>
+    <tr>
+        <td rowspan="3">Choices</td>
+        <td>0</td>
+        <td>preserve modern codec automatic selection and keep H.263+ unadvertised</td>
+    </tr>
+    <tr>
+        <td>1</td>
+        <td>do not advertise support for H.263+</td>
+    </tr>
+    <tr>
+        <td>2</td>
+        <td>advertise support for H.263+ video after a successful encoder probe</td>
+    </tr>
+</table>
+
 ### capture
 
 <table>
@@ -2235,7 +2471,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="6">Choices</td>
+        <td rowspan="8">Choices</td>
         <td>nvfbc</td>
         <td>Use NVIDIA Frame Buffer Capture to capture direct to GPU memory. This is usually the fastest method for
             NVIDIA cards. NvFBC does not have native Wayland support and does not work with XWayland.
@@ -2244,7 +2480,10 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td>wlr</td>
         <td>Capture for wlroots based Wayland compositors via wlr-screencopy-unstable-v1. It is possible to capture
-            virtual displays in e.g. Hyprland using this method.
+            virtual displays in e.g. Hyprland using this method. On an output that refreshes at least 1.5 times
+            as fast as the stream, frames are captured when the compositor has a new one instead of on a clock of
+            Sunshine's own, which avoids repeated frames; a virtual display at twice the stream's frame rate
+            qualifies.
             @note{Applies to Linux only.}</td>
     </tr>
     <tr>
@@ -2254,7 +2493,13 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
     <tr>
         <td>kwin</td>
-        <td>Capture with KDE/KWin Wayland compositor via KDE screencasting.
+        <td>Capture with KDE/KWin Wayland compositor directly via KDE screencasting.
+            @note{Applies to Linux only.}
+            @warning{Flatpak users currently shouldn't use this capture method and use `portal` instead. KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 is necessary to make this capture method work with Flatpak but that has security implications.}</td>
+    </tr>
+    <tr>
+        <td>portal</td>
+        <td>Capture via XDG Desktop Portal.
             @note{Applies to Linux only.}</td>
     </tr>
     <tr>
@@ -2272,6 +2517,34 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
         <td>(beta feature) Use Windows.Graphics.Capture to capture the display.
             @note{Applies to Windows only.}
             @attention{This capture method is not compatible with the Sunshine service.}</td>
+    </tr>
+</table>
+
+### fp16_sdr_gamma_encoded
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Treat FP16 captures of SDR displays as already sRGB gamma-encoded and skip the sRGB curve when converting
+            them. Enable this if the stream looks washed out or its highlights are blown out while the display is in SDR
+            mode and the desktop is captured in FP16 format (the log shows `Desktop format [DXGI_FORMAT_R16G16B16A16_FLOAT]`).
+            Leave this disabled otherwise, because it darkens the stream when the FP16 capture is linear scRGB.
+            This option has no effect when the display is in HDR mode.
+            @note{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            fp16_sdr_gamma_encoded = enabled
+            @endcode</td>
     </tr>
 </table>
 
@@ -2295,7 +2568,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="5">Choices</td>
+        <td rowspan="7">Choices</td>
         <td>nvenc</td>
         <td>For NVIDIA graphics cards</td>
     </tr>
@@ -2315,6 +2588,11 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
         <td>vulkan</td>
         <td>Use Vulkan encoder (AMD, Intel, NVIDIA).
             @note{Applies to Linux only.}</td>
+    </tr>
+    <tr>
+        <td>videotoolbox</td>
+        <td>Use VideoToolbox.
+            @note{Applies to macOS only.}</td>
     </tr>
     <tr>
         <td>software</td>
@@ -3031,7 +3309,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            The entropy encoding to use.
+            The entropy encoding to use for H.264.
             @note{This option only applies when using macOS.}
         </td>
     </tr>
@@ -3050,56 +3328,15 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td rowspan="3">Choices</td>
         <td>auto</td>
-        <td>let ffmpeg decide</td>
+        <td>let VideoToolbox decide</td>
     </tr>
     <tr>
         <td>cabac</td>
-        <td>context adaptive binary arithmetic coding - faster decode</td>
+        <td>context adaptive binary arithmetic coding - higher quality</td>
     </tr>
     <tr>
         <td>cavlc</td>
-        <td>context adaptive variable-length coding - higher quality</td>
-    </tr>
-</table>
-
-### vt_software
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Force Video Toolbox to use software encoding.
-            @note{This option only applies when using macOS.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            auto
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            vt_software = auto
-            @endcode</td>
-    </tr>
-    <tr>
-        <td rowspan="4">Choices</td>
-        <td>auto</td>
-        <td>let ffmpeg decide</td>
-    </tr>
-    <tr>
-        <td>disabled</td>
-        <td>disable software encoding</td>
-    </tr>
-    <tr>
-        <td>allowed</td>
-        <td>allow software encoding</td>
-    </tr>
-    <tr>
-        <td>forced</td>
-        <td>force software encoding</td>
+        <td>context adaptive variable-length coding - faster decode</td>
     </tr>
 </table>
 
@@ -3369,6 +3606,43 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     </tr>
 </table>
 
+### vk_quality
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Determines encoder tradeoff between quality and speed.
+            @note{This option only applies when using Vulkan [encoder](#encoder).}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}balanced@endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vk_quality = quality
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Options</td>
+        <td>speed</td>
+        <td>Speed (prefer speed)</td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>balanced</td>
+        <td>Balanced (default)</td>
+    </tr>
+    <tr>
+        <td></td>
+        <td>quality</td>
+        <td>Quality (prefer quality)</td>
+    </tr>
+</table>
+
 ## Software Encoder
 
 ### sw_preset
@@ -3495,16 +3769,3 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
         <td>good for fast encoding and low-latency streaming</td>
     </tr>
 </table>
-
-<div class="section_buttons">
-
-| Previous          |                            Next |
-|:------------------|--------------------------------:|
-| [Legal](legal.md) | [App Examples](app_examples.md) |
-
-</div>
-
-<details style="display: none;">
-  <summary></summary>
-  [TOC]
-</details>

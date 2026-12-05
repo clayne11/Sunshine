@@ -20,8 +20,9 @@
 #include "utf_utils.h"
 
 // platform includes
-#include <setupapi.h>
 #include <windows.h>
+
+#include <setupapi.h>
 #include <winioctl.h>
 
 namespace platf::windows_virtual_display {

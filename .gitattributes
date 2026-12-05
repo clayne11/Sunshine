@@ -3,3 +3,6 @@ Dockerfile text eol=lf
 *.dockerfile text eol=lf
 *flatpak-lint-*.json text eol=lf
 *.sh text eol=lf
+
+# This signed INF must match the bytes recorded in the bundled SudoVDA catalog.
+src_assets/windows/drivers/sudovda/SudoVDA.inf -text

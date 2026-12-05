@@ -84,20 +84,14 @@ routing changes separate from display lifecycle patches when taking upstream upd
 
 ## Input dependency
 
-The `third-party/libvirtualhid` submodule has a companion patch in
-[clayne11/libvirtualhid](https://github.com/clayne11/libvirtualhid). It adds a
-validated per-event pointer viewport, consumed by the macOS backend, without
-mutable process-wide target state. The baseline is official commit
-`6fdb8bd4de3b68d96c30e5303ac2ebb333c09746`.
-
-Publish dependency commits before updating Sunshine's submodule pointer. Keep
-that patch separate from the display lifecycle and service changes. If an
-upstream release provides equivalent targeting, migrate to its supported API
-and remove the dependency patch after regression tests pass.
+The fork uses upstream libvirtualhid's configured pointer viewports. The macOS
+input path resolves the current capture display and refreshes the mouse viewport
+when the display bounds change. Test moving and clicking after switching displays
+or changing the resolution during a stream.
 
 ## Taking upstream updates
 
-Keep `upstream` pointed at `LizardByte/Sunshine`, and keep the default branch free
+Keep `upstream` pointed at `SunshineStream/Sunshine`, and keep the default branch free
 of local feature changes. Fetch upstream tags and choose a stable release. Create
 a new integration branch from the feature branch, then rebase the local commits
 onto that release. Do not rewrite the deployed branch or delete the prior

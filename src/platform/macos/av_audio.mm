@@ -9,6 +9,7 @@
  * The implementation handles format conversion, real-time audio processing, and provides
  * a unified interface for both capture methods through a shared circular buffer.
  */
+// header include
 #import "av_audio.h"
 
 // standard includes
@@ -28,6 +29,7 @@
 #include "src/logging.h"
 #include "src/utility.h"
 
+// platform includes
 #import <AudioToolbox/AudioConverter.h>
 #import <CoreAudio/CATapDescription.h>
 
@@ -235,6 +237,9 @@ namespace {
    */
   bool produce_audio_bytes(AVAudio *avAudio, AVAudioTelemetry *telemetry, const void *source, UInt32 bytes, bool telemetryActive) noexcept {
     const bool produced = TPCircularBufferProduceBytes(&avAudio->audioSampleBuffer, source, bytes);
+    if (!produced) {
+      __atomic_fetch_add(&avAudio->droppedBytes, bytes, __ATOMIC_RELAXED);
+    }
     if (!telemetry || !telemetryActive) {
       return produced;
     }
@@ -293,6 +298,14 @@ namespace platf {
     });
   }
 
+  bool request_system_audio_permission() {
+    AVAudio *probe = [[AVAudio alloc] init];
+    probe.hostAudioEnabled = YES;
+    const bool started = [probe setupSystemTap:48000 frameSize:512 channels:2] == 0;
+    [probe release];
+    return started;
+  }
+
   /**
    * @brief Real-time AudioConverter input callback for format conversion.
    * Provides audio data to AudioConverter during format conversion process using pure C++ for optimal performance.
@@ -328,6 +341,17 @@ namespace platf {
 
     return noErr;
   }
+
+  /**
+   * @brief Write captured audio to the ring, counting it as lost when the ring is full.
+   *
+   * TPCircularBufferProduceBytes writes nothing when the ring lacks room for all of it, so a refused write loses
+   * the whole buffer. Real-time safe: one relaxed atomic add on failure.
+   *
+   * @param avAudio Capture instance that owns the ring.
+   * @param src Audio to write.
+   * @param len Bytes to write.
+   */
 
   /**
    * @brief Real-time audio processing function for Core Audio IOProc callbacks.
@@ -389,14 +413,14 @@ namespace platf {
           UInt32 maxOutputFrames = procData->conversionBufferSize / (clientChannels * sizeof(float));
           UInt32 requestedOutputFrames = maxOutputFrames;
 
-          AudioConverterInputData inputData = {0};
+          AudioConverterInputData inputData {};
           inputData.inputData = inputSamples;
           inputData.inputFrames = inputFrames;
           inputData.framesProvided = 0;  // Critical: must start at 0!
           inputData.deviceChannels = deviceChannels;
           inputData.avAudio = avAudio;
 
-          AudioBufferList outputBufferList = {0};
+          AudioBufferList outputBufferList {};
           outputBufferList.mNumberBuffers = 1;
           outputBufferList.mBuffers[0].mNumberChannels = clientChannels;
           outputBufferList.mBuffers[0].mDataByteSize = procData->conversionBufferSize;
@@ -796,8 +820,9 @@ namespace platf {
   // Cleanup any existing circular buffer first
   TPCircularBufferCleanup(&self->audioSampleBuffer);
 
-  // Size the buffer to hold 30ms of audio (6 packets of 240 32-bit samples per channel)
-  int ringBufferSize = 6 * 240 * channels * sizeof(float);
+  // Size the buffer for the capture thread's stalls, not for one packet (see platf::audio_ring_frames)
+  int ringBufferSize = platf::audio_ring_frames * channels * sizeof(float);
+  __atomic_store_n(&self->droppedBytes, 0, __ATOMIC_RELAXED);
 
   // Initialize the circular buffer with proper size for the channel count
   TPCircularBufferInit(&self->audioSampleBuffer, ringBufferSize);
@@ -940,6 +965,10 @@ namespace platf {
                   << ", ring fill max=" << telemetry->maxObservedFillBytes.load(std::memory_order_relaxed) << " bytes, writes/drops=" << telemetry->producerWriteCount.load(std::memory_order_relaxed) << "/" << telemetry->producerDropCount.load(std::memory_order_relaxed)
                   << ", consumer empty/waits/timeouts=" << telemetry->consumerEmptyCount.load(std::memory_order_relaxed) << "/" << telemetry->consumerWaitCount.load(std::memory_order_relaxed) << "/" << telemetry->consumerTimeoutCount.load(std::memory_order_relaxed)
                   << ", consumer wait max=" << format_ticks(telemetry->consumerMaxWaitTicks.load(std::memory_order_relaxed)) << "us";
+}
+
+- (uint64_t)takeDroppedBytes {
+  return __atomic_exchange_n(&self->droppedBytes, 0, __ATOMIC_RELAXED);
 }
 
 - (void)cleanupAudioBuffer {
@@ -1236,7 +1265,7 @@ namespace platf {
                    << " -> client: "sv << clientSampleRate << "Hz/" << (int) clientChannels << "ch)"sv;
 
   if (needsConversion) {
-    AudioStreamBasicDescription sourceFormat = {0};
+    AudioStreamBasicDescription sourceFormat {};
     sourceFormat.mSampleRate = (Float64) aggregateDeviceSampleRate;
     sourceFormat.mFormatID = kAudioFormatLinearPCM;
     sourceFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
@@ -1246,7 +1275,7 @@ namespace platf {
     sourceFormat.mChannelsPerFrame = aggregateDeviceChannels;
     sourceFormat.mBitsPerChannel = 32;
 
-    AudioStreamBasicDescription targetFormat = {0};
+    AudioStreamBasicDescription targetFormat {};
     targetFormat.mSampleRate = (Float64) clientSampleRate;
     targetFormat.mFormatID = kAudioFormatLinearPCM;
     targetFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;

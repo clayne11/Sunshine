@@ -11,15 +11,36 @@ endif()
 
 # Adding tools
 install(TARGETS dxgi-info RUNTIME DESTINATION "tools" COMPONENT dxgi)
-install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+    install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT application)
+else()
+    install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
+endif()
 
 # Mandatory tools
 install(TARGETS sunshinesvc RUNTIME DESTINATION "tools" COMPONENT application)
 
 # Mandatory scripts
-install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/sunshine-setup.ps1"
+install(FILES
+        "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/sunshine-setup.ps1"
+        "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/sunshine-setup-process.ps1"
         DESTINATION "scripts"
         COMPONENT assets)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+    set(vb_cable_archive "${CMAKE_BINARY_DIR}/_deps/VBCABLE_Driver_Pack46.zip")
+    file(DOWNLOAD "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
+            "${vb_cable_archive}"
+            EXPECTED_HASH SHA256=BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90
+            TLS_VERIFY ON TIMEOUT 90)
+    install(FILES "${vb_cable_archive}" "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/drivers/vb-cable/NOTICE.md"
+            DESTINATION "drivers/vb-cable" COMPONENT application)
+    install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/drivers/sudovda/"
+            DESTINATION "drivers/sudovda" COMPONENT application)
+    install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install-sudovda.ps1"
+            "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install-vb-cable.ps1"
+            DESTINATION "scripts" COMPONENT application)
+endif()
+
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/service/"
         DESTINATION "scripts"
         COMPONENT assets)
