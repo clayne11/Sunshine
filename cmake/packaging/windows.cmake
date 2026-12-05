@@ -21,9 +21,17 @@ endif()
 install(TARGETS sunshinesvc RUNTIME DESTINATION "tools" COMPONENT application)
 
 # Mandatory scripts
+set(vigembus_installer "${CMAKE_BINARY_DIR}/_deps/ViGEmBus_1.22.0_x64_x86_arm64.exe")
+file(DOWNLOAD "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+        "${vigembus_installer}"
+        EXPECTED_HASH SHA256=89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A
+        TLS_VERIFY ON TIMEOUT 90)
+install(FILES "${vigembus_installer}" "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/drivers/vigembus/LICENSE.txt"
+        DESTINATION "drivers/vigembus" COMPONENT application)
 install(FILES
         "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/sunshine-setup.ps1"
         "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/sunshine-setup-process.ps1"
+        "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install-vigembus.ps1"
         DESTINATION "scripts"
         COMPONENT assets)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")

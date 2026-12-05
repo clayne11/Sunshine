@@ -50,4 +50,43 @@ Describe 'Windows driver setup' {
         (& (Join-Path $scripts 'install-vb-cable.ps1') -InstallDir $installDir) | Should -BeFalse
         (Get-Content -LiteralPath $configFile -Raw).Trim() | Should -Be 'microphone_sink = custom-endpoint'
     }
+
+    It 'reuses a running ViGEmBus and defaults to Xbox 360 emulation' {
+        Mock Get-CimInstance { [pscustomobject]@{ Name = 'ViGEmBus'; State = 'Running' } }
+        Mock Start-Process { throw 'An installed driver should be reused.' }
+        (& (Join-Path $scripts 'install-vigembus.ps1') -InstallDir $installDir) | Should -BeFalse
+        @(Get-Content -LiteralPath $configFile) | Should -Contain 'gamepad_driver = vigembus'
+        @(Get-Content -LiteralPath $configFile) | Should -Contain 'gamepad = x360'
+    }
+
+    It 'preserves an explicit gamepad backend' {
+        Mock Get-CimInstance { throw 'An explicitly configured backend should skip driver setup.' }
+        Set-Content -LiteralPath $configFile -Value 'gamepad_driver = virtualhid'
+        (& (Join-Path $scripts 'install-vigembus.ps1') -InstallDir $installDir) | Should -BeFalse
+        (Get-Content -LiteralPath $configFile -Raw).Trim() | Should -Be 'gamepad_driver = virtualhid'
+    }
+
+    It 'rejects a changed installer before starting it' {
+        Mock Get-CimInstance {}
+        Mock Get-FileHash { [pscustomobject]@{ Hash = 'different' } }
+        Mock Start-Process { throw 'An unverified installer should never run.' }
+        { & (Join-Path $scripts 'install-vigembus.ps1') -InstallDir $installDir } |
+            Should -Throw '*expected hash*'
+    }
+
+    It 'propagates a restart request from the verified vendor installer' {
+        Mock Get-CimInstance {}
+        Mock Get-FileHash {
+            [pscustomobject]@{ Hash = '89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A' }
+        }
+        Mock Get-AuthenticodeSignature {
+            [pscustomobject]@{
+                Status = 'Valid'
+                SignerCertificate = [pscustomobject]@{ Subject = 'CN=Nefarius Software Solutions e.U., O=Nefarius' }
+            }
+        }
+        Mock Start-Process { [pscustomobject]@{ ExitCode = 3010 } }
+        (& (Join-Path $scripts 'install-vigembus.ps1') -InstallDir $installDir) | Should -BeTrue
+        @(Get-Content -LiteralPath $configFile) | Should -Contain 'gamepad = x360'
+    }
 }

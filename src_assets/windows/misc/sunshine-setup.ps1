@@ -281,6 +281,7 @@ Write-Information ""
 
 if ($Action -eq "install") {
     $restartForAudio = $false
+    $restartForGamepad = $false
     Write-FramedText `
         -Message "🔅 Sunshine Installation Script" `
         -Level "Information" `
@@ -402,6 +403,14 @@ if ($Action -eq "install") {
         }
     }
 
+    Write-LogMessage -Message 'Setting up the free ViGEmBus Xbox controller backend' -Level 'Step'
+    try {
+        $restartForGamepad = & (Join-Path $ScriptDir 'install-vigembus.ps1') -InstallDir $RootDir
+    } catch {
+        Write-LogMessage -Message "Virtual gamepad setup failed: $($_.Exception.Message)" -Level 'Error'
+        exit 1
+    }
+
     # 3. Add firewall rules
     $currentStep++
     Write-Progress `
@@ -460,7 +469,7 @@ if ($Action -eq "install") {
         }
     }
 
-    if ($restartForAudio) {
+    if ($restartForAudio -or $restartForGamepad) {
         exit 3010
     }
 } elseif ($Action -eq "uninstall") {

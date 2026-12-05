@@ -84,6 +84,11 @@ routing changes separate from display lifecycle patches when taking upstream upd
 
 ## Input dependency
 
+The Windows installer uses the free ViGEmBus 1.22.0 package for Xbox 360
+emulation when no gamepad backend has been chosen. It reuses a running
+installation and preserves existing controller settings. ViGEmBus is retired.
+The bundled final package is signed and omits its old automatic updater.
+
 The fork uses upstream libvirtualhid's configured pointer viewports. The macOS
 input path resolves the current capture display and refreshes the mouse viewport
 when the display bounds change. Test moving and clicking after switching displays
