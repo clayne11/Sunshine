@@ -2270,6 +2270,9 @@ namespace stream {
         }
 
         if (!preserve_virtual_display) {
+#ifdef _WIN32
+          display_device::destroy_virtual_display();
+#endif
           platf::streaming_will_stop();
         }
       }

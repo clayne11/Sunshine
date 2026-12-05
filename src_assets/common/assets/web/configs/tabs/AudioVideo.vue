@@ -97,16 +97,16 @@ const virtualDisplayEnabled = computed(() => {
       </div>
     </div>
 
-    <!-- macOS Virtual Display -->
+    <Checkbox v-if="platform === 'macos' || platform === 'windows'"
+              class="mb-3"
+              id="virtual_display"
+              locale-prefix="config"
+              v-model="config.virtual_display"
+              default="false"
+    ></Checkbox>
+
     <PlatformLayout :platform="platform">
       <template #macos>
-        <Checkbox class="mb-3"
-                  id="virtual_display"
-                  locale-prefix="config"
-                  v-model="config.virtual_display"
-                  default="false"
-        ></Checkbox>
-
         <Checkbox v-if="virtualDisplayEnabled"
                   class="mb-3"
                   id="virtual_display_exclusive"

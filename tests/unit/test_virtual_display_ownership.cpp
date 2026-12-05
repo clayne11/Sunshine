@@ -5,6 +5,18 @@
 #include "../tests_common.h"
 #include "src/display_device.h"
 
+#ifdef _WIN32
+  #include "src/config.h"
+  #include "src/platform/windows/utf_utils.h"
+  #include "src/platform/windows/virtual_display.h"
+  #include "src/rtsp.h"
+  #include "src/utility.h"
+
+  #include <cstdlib>
+  #include <tuple>
+  #include <windows.h>
+#endif
+
 TEST(VirtualDisplayOwnership, RejectsInvalidAndCompetingOwners) {
   display_device::virtual_display_ownership_t ownership;
 
@@ -57,3 +69,57 @@ TEST(VirtualDisplayOwnership, ReconnectReuseRequiresExactClientAndRequestedTuple
   EXPECT_FALSE(ownership.matches("client-a", 2420, 1080, 30));
   EXPECT_FALSE(ownership.matches("client-a", 2420, 1668, 60));
 }
+
+#ifdef _WIN32
+TEST(WindowsVirtualDisplay, SeparatesPairedClientIdentities) {
+  using platf::windows_virtual_display::client_identity;
+  EXPECT_EQ(client_identity("pairing-certificate-a"), client_identity("pairing-certificate-a"));
+  EXPECT_NE(client_identity("pairing-certificate-a"), client_identity("pairing-certificate-b"));
+}
+
+TEST(WindowsVirtualDisplay, RejectsInvalidModeAndUnpairedLaunch) {
+  config::video_t video {};
+  video.virtual_display = true;
+  rtsp_stream::launch_session_t session {};
+  session.id = 41;
+  EXPECT_FALSE(display_device::create_virtual_display(video, session));
+  session.width = 1920;
+  session.height = 1080;
+  session.fps = 60;
+  EXPECT_FALSE(display_device::create_virtual_display(video, session));
+  EXPECT_FALSE(display_device::virtual_display_capture_name());
+}
+
+TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) {
+  if (std::getenv("SUNSHINE_TEST_SUDOVDA") == nullptr) {
+    GTEST_SKIP() << "Requires an idle Windows host with SudoVDA installed.";
+  }
+  config::video_t video {};
+  video.virtual_display = true;
+  auto cleanup = util::fail_guard([] {
+    display_device::destroy_virtual_display();
+  });
+  for (const auto &[width, height, fps] : {std::tuple {2266, 1488, 60}, std::tuple {1920, 1080, 120}}) {
+    rtsp_stream::launch_session_t client {};
+    client.id = width;
+    client.client_cert = std::to_string(client.id);
+    client.width = width;
+    client.height = height;
+    client.fps = fps;
+
+    ASSERT_TRUE(display_device::reserve_virtual_display(video, client.id));
+    ASSERT_TRUE(display_device::create_virtual_display(video, client));
+    ASSERT_TRUE(display_device::virtual_display_matches(client));
+    ASSERT_TRUE(display_device::virtual_display_capture_name());
+    const auto source = utf_utils::from_utf8(*display_device::virtual_display_capture_name());
+    DEVMODEW mode {};
+    mode.dmSize = sizeof(mode);
+    ASSERT_TRUE(EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode));
+    EXPECT_EQ(mode.dmPelsWidth, client.width);
+    EXPECT_EQ(mode.dmPelsHeight, client.height);
+    EXPECT_TRUE(mode.dmDisplayFrequency == fps || mode.dmDisplayFrequency + 1 == fps);
+    EXPECT_TRUE(display_device::destroy_virtual_display(client.id));
+    EXPECT_FALSE(display_device::virtual_display_capture_name());
+  }
+}
+#endif

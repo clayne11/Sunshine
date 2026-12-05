@@ -1075,9 +1075,11 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            On macOS, create a temporary virtual display for each client session. The display matches the client's
-            requested width, height, and frame rate. The expected behavior is for Sunshine to remove the display after
-            the last client disconnects and clean it up if startup fails.
+            On macOS and Windows, create a temporary virtual display matching the client's requested resolution and
+            frame rate. Sunshine removes the display after the last client disconnects or if startup fails.
+            Windows requires an installed, enabled [SudoVDA](https://github.com/ClassicOldSong/Apollo) 0.2 driver.
+            Sunshine uses the virtual display as its capture target. Windows gets a stable monitor identity for each
+            paired client. The host captures one display at a time, so each device can use its own mode in turn.
             On macOS 12.3 and later, video capture for a session-owned virtual display uses ScreenCaptureKit. The
             capture stream resolves the current virtual display when it starts, allowing a recreated display to be
             captured after reconnect. Host audio uses Sunshine's native capture path.
@@ -1085,7 +1087,6 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             requested width and height. Each client-resolution pair keeps its own saved logical and backing-pixel
             mode. Changing only the frame rate retains that mapping and uses the new connection frame rate.
             A different client or requested resolution uses its own default or saved mode.
-            @note{This option is only supported on macOS.}
         </td>
     </tr>
     <tr>

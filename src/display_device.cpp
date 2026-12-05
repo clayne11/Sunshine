@@ -29,6 +29,8 @@
 
 // platform-specific includes
 #ifdef _WIN32
+  #include "platform/windows/virtual_display.h"
+
   #include <display_device/windows/settings_manager.h>
   #include <display_device/windows/win_api_layer.h>
   #include <display_device/windows/win_display_device.h>
@@ -62,6 +64,9 @@ namespace display_device {
 
     std::mutex VIRTUAL_DISPLAY_MUTEX;  ///< Serializes native virtual-display ownership and lifecycle calls.
     virtual_display_ownership_t VIRTUAL_DISPLAY_OWNERSHIP;  ///< Tracks the launch session allowed to mutate the virtual display.
+#ifdef _WIN32
+    std::unique_ptr<platf::windows_virtual_display::display_t> windows_virtual_display;  ///< Owns the SudoVDA monitor for the current launch.
+#endif
 
     /**
      * @brief Helper class for capturing audio context when the API demands it.
@@ -955,6 +960,9 @@ namespace display_device {
   }
 
   std::string map_output_name(const std::string &output_name) {
+    if (auto virtual_output = virtual_display_capture_name()) {
+      return std::move(*virtual_output);
+    }
     std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
       // Fallback to giving back the output name if the platform is not supported.
@@ -975,6 +983,12 @@ namespace display_device {
   }
 
   void configure_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {
+#ifdef _WIN32
+    if (video_config.virtual_display) {
+      // SudoVDA applies the mode to the session-owned monitor before encoder probing.
+      return;
+    }
+#endif
     const auto result {parse_configuration(video_config, session)};
     if (const auto *parsed_config {std::get_if<SingleDisplayConfiguration>(&result)}; parsed_config) {
       configure_display(*parsed_config);
@@ -1010,7 +1024,12 @@ namespace display_device {
     }
     // Validate before spawning or changing the desktop. WindowServer and the
     // encoder must never receive zero, negative, or unbounded mode dimensions.
-    if (session.width <= 0 || session.height <= 0 || session.width > 16384 || session.height > 16384 || session.fps <= 0 || session.fps > 240) {
+#ifdef _WIN32
+    constexpr int max_refresh_rate = 500;
+#else
+    constexpr int max_refresh_rate = 240;
+#endif
+    if (session.width <= 0 || session.height <= 0 || session.width > 16384 || session.height > 16384 || session.fps <= 0 || session.fps > max_refresh_rate) {
       BOOST_LOG(error) << "Invalid virtual display dimensions or refresh rate";
       return false;
     }
@@ -1080,9 +1099,24 @@ namespace display_device {
                     << effective_mode.logical_width << "x" << effective_mode.logical_height << "@"
                     << effective_mode.refresh_rate << "Hz" << (has_preference ? ", persisted" : ", default") << ")";
     return true;
+#elif defined(_WIN32)
+    if (!VIRTUAL_DISPLAY_OWNERSHIP.reserve(session.id)) {
+      BOOST_LOG(warning) << "Another pending launch owns the virtual display";
+      return false;
+    }
+    if (VIRTUAL_DISPLAY_OWNERSHIP.is_created_by(session.id) && windows_virtual_display && !windows_virtual_display->name().empty()) {
+      return true;
+    }
+    windows_virtual_display.reset();
+    windows_virtual_display = platf::windows_virtual_display::create(session);
+    if (!windows_virtual_display) {
+      (void) VIRTUAL_DISPLAY_OWNERSHIP.release(session.id);
+      return false;
+    }
+    return VIRTUAL_DISPLAY_OWNERSHIP.mark_created(session.id, session.client_cert, session.width, session.height, session.fps);
 #else
     (void) VIRTUAL_DISPLAY_OWNERSHIP.release(session.id);
-    BOOST_LOG(error) << "Automatic virtual displays are supported only on macOS";
+    BOOST_LOG(error) << "Automatic virtual displays are supported only on macOS and Windows";
     return false;
 #endif
   }
@@ -1096,10 +1130,25 @@ namespace display_device {
                                                 session.height,
                                                 session.fps
                                               );
+#elif defined(_WIN32)
+    return windows_virtual_display && VIRTUAL_DISPLAY_OWNERSHIP.matches(session.client_cert, session.width, session.height, session.fps) &&
+           !windows_virtual_display->name().empty();
 #else
     (void) session;
     return false;
 #endif
+  }
+
+  std::optional<std::string> virtual_display_capture_name() {
+#ifdef _WIN32
+    std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
+    if (windows_virtual_display) {
+      auto name = windows_virtual_display->name();
+      // An empty Windows output would select a physical monitor by default.
+      return name.empty() ? "Unavailable Sunshine virtual display" : std::move(name);
+    }
+#endif
+    return std::nullopt;
   }
 
   bool destroy_virtual_display(uint32_t launch_session_id) {
@@ -1109,6 +1158,8 @@ namespace display_device {
     }
 #ifdef __APPLE__
     ::virtual_display_destroy();
+#elif defined(_WIN32)
+    windows_virtual_display.reset();
 #endif
     return true;
   }
@@ -1117,6 +1168,8 @@ namespace display_device {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
 #ifdef __APPLE__
     ::virtual_display_destroy();
+#elif defined(_WIN32)
+    windows_virtual_display.reset();
 #endif
     VIRTUAL_DISPLAY_OWNERSHIP.reset();
   }

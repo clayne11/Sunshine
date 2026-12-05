@@ -485,7 +485,8 @@ namespace platf::dxgi {
       return -1;
     }
 
-    auto adapter_name = utf_utils::from_utf8(config::video.adapter_name);
+    const auto virtual_output = display_device::virtual_display_capture_name();
+    auto adapter_name = virtual_output && *virtual_output == display_name ? std::wstring {} : utf_utils::from_utf8(config::video.adapter_name);
     auto output_name = utf_utils::from_utf8(display_name);
 
     adapter_t::pointer adapter_p;

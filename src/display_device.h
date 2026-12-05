@@ -209,6 +209,12 @@ namespace display_device {
   [[nodiscard]] bool virtual_display_matches(const rtsp_stream::launch_session_t &session);
 
   /**
+   * @brief Get the Windows capture name reserved for the session-owned virtual monitor.
+   * @return A pinned capture name while Windows owns the display, or no override.
+   */
+  [[nodiscard]] std::optional<std::string> virtual_display_capture_name();
+
+  /**
    * @brief Release a virtual display only when it belongs to a launch session.
    * @param launch_session_id Launch-session identifier requesting cleanup.
    * @return True when the caller owned and released the lifecycle.
@@ -217,7 +223,7 @@ namespace display_device {
 
   /**
    * @brief Release a temporary virtual display and its session-only layout.
-   * @note Safe to call when no virtual display exists and on non-macOS platforms.
+   * @note Safe to call when no virtual display exists and on unsupported platforms.
    */
   void destroy_virtual_display();
 
