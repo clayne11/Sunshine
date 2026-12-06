@@ -27,9 +27,12 @@
 #endif
 
 // local includes
+#include <src/config.h>
 #include <src/crypto.h>
+#include <src/display_device.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
+#include <src/rtsp.h>
 #include <src/utility.h>
 #include <src/uuid.h>
 
@@ -87,6 +90,51 @@ namespace {
     std::filesystem::path certificate_file;  ///< Generated server certificate.
     std::filesystem::path private_key_file;  ///< Generated server private key.
   };
+
+  TEST_F(NvhttpHttpsTest, QuitFromDifferentClientClosesAppAndReleasesDisplay) {
+    constexpr int app_id = 42;
+    constexpr std::uint32_t owner_id = 101;
+    constexpr std::uint32_t next_owner_id = 102;
+    const bool previous_virtual_display = config::video.virtual_display;
+    std::vector<proc::ctx_t> original_apps;
+    original_apps.swap(proc::proc.get_apps());
+    auto restore = util::fail_guard([&] {
+      rtsp_stream::launch_session_clear(owner_id);
+      display_device::destroy_virtual_display();
+      proc::proc.terminate();
+      original_apps.swap(proc::proc.get_apps());
+      config::video.virtual_display = previous_virtual_display;
+    });
+    config::video.virtual_display = true;
+
+    proc::ctx_t desktop {};
+    desktop.id = std::to_string(app_id);
+    desktop.name = "Test Desktop";
+    proc::proc.get_apps().push_back(std::move(desktop));
+    auto pending = std::make_shared<rtsp_stream::launch_session_t>();
+    pending->id = owner_id;
+    pending->client_cert = "display-owner";
+    ASSERT_EQ(proc::proc.execute(app_id, pending), 0);
+    ASSERT_TRUE(display_device::reserve_virtual_display(config::video, owner_id));
+    ASSERT_TRUE(rtsp_stream::launch_session_raise(std::move(pending)));
+
+    SimpleWeb::Client<SimpleWeb::HTTPS> client {std::format("127.0.0.1:{}", port), false};
+    client.config.timeout_connect = 5;
+    client.config.timeout = 5;
+    std::jthread server_thread {[this] {
+      server->io_service->run();
+    }};
+    auto stop_io = util::fail_guard([&] {
+      client.stop();
+      server->io_service->stop();
+    });
+    const auto response = client.request("GET", "/cancel");
+    EXPECT_EQ(response->status_code, "200 OK");
+    EXPECT_NE(response->content.string().find("<cancel>1</cancel>"), std::string::npos);
+    EXPECT_FALSE(rtsp_stream::launch_session_pending());
+    EXPECT_EQ(proc::proc.running(), 0);
+    EXPECT_TRUE(display_device::reserve_virtual_display(config::video, next_owner_id));
+  }
 
   /**
    * @brief Check that HTTPS callbacks retain the server's lifetime guard.

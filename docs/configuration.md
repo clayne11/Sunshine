@@ -1183,6 +1183,8 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             On Windows, the first client creates the capture display using its requested mode and a stable monitor
             identity for that pairing. Additional clients share the same desktop without changing its mode.
             The display stays available until the last client disconnects, even if the first client leaves earlier.
+            A paired client's explicit Quit Stream or Quit App command closes the host app, ends all streams,
+            and releases the display so the next client can start with its own mode.
             On macOS 12.3 and later, video capture for a session-owned virtual display uses ScreenCaptureKit. The
             capture stream resolves the current virtual display when it starts, allowing a recreated display to be
             captured after reconnect. Host audio uses Sunshine's native capture path.

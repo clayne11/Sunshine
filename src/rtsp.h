@@ -173,13 +173,6 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert);
 
   /**
-   * @brief Quit only the requesting client if a different client is still using or joining the shared stream.
-   * @param cert Paired identity that requested Quit Session.
-   * @return True when the shared app and other clients were left running.
-   */
-  [[nodiscard]] bool quit_client_if_shared(std::string_view cert);
-
-  /**
    * @brief Runs the RTSP server loop.
    */
   void start();

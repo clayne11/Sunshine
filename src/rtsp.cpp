@@ -730,27 +730,10 @@ namespace rtsp_stream {
      * @brief Clear sessions for the paired client.
      *
      * @param cert Paired client certificate.
-     * @param only_if_shared Preserve the application and display if another client is active or joining.
-     * @return True if client-specific cleanup was performed.
      */
-    bool clear_by_cert(std::string_view cert, bool only_if_shared = false) {
-      launch_transition_guard_t transition {config::video.virtual_display || only_if_shared};
+    void clear_by_cert(std::string_view cert) {
+      launch_transition_guard_t transition {config::video.virtual_display};
       auto lg = _session_slots.lock();
-      if (only_if_shared) {
-        std::lock_guard launch_lock {_launch_mutex};
-        const auto pending = launch_event.view(0s);
-        const bool another_pending = pending && pending->client_cert != cert;
-        const bool another_active = std::ranges::any_of(*_session_slots, [cert](const auto &slot) {
-          return stream::session::client_cert(*slot) != cert && stream::session::state(*slot) != stream::session::state_e::STOPPING;
-        });
-        if (!another_pending && !another_active) {
-          return false;
-        }
-        if (pending && !another_pending) {
-          raised_timer.cancel();
-          launch_event.pop();
-        }
-      }
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
         if (stream::session::client_cert(slot) == cert) {
@@ -761,7 +744,6 @@ namespace rtsp_stream {
           i++;
         }
       }
-      return true;
     }
 
     /**
@@ -865,14 +847,6 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
-  }
-
-  bool quit_client_if_shared(std::string_view cert) {
-    if (!server.clear_by_cert(cert, true)) {
-      return false;
-    }
-    input::terminate_gamepads(cert);
-    return true;
   }
 
   /**

@@ -1854,7 +1854,7 @@ namespace nvhttp {
   }
 
   /**
-   * @brief Check whether cel.
+   * @brief Handle an explicit client request to quit the host app and stop all streams.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
@@ -1883,9 +1883,6 @@ namespace nvhttp {
         tree.put("root.cancel", 0);
         tree.put("root.<xmlattr>.status_code", 401);
         tree.put("root.<xmlattr>.status_message", "Authenticated client identity is unavailable for this HTTPS connection");
-        return;
-      }
-      if (rtsp_stream::quit_client_if_shared(verified_client->cert)) {
         return;
       }
     }
@@ -2199,6 +2196,11 @@ namespace nvhttp {
 
       auto server = std::make_unique<test_https_server_t>(certificate_file, private_key_file);
       server->resource["^/appasset$"]["GET"] = appasset;
+      server->resource["^/cancel$"]["GET"] = [](auto response, auto request) {
+        // These loopback tests exercise a paired client's request after TLS authorization.
+        auto verified = verified_client_registry().remember(request->remote_endpoint(), {"quit-test-client", "Quit test client"});
+        cancel(std::move(response), std::move(request));
+      };
       handler_scope = server->handler_runner;
       return server;
     }
