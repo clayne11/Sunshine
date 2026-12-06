@@ -37,6 +37,13 @@ namespace platf {
    * @return Command line suitable for CreateProcessW().
    */
   std::wstring make_url_launch_command(const std::wstring &command_processor, const std::wstring &url);
+  /**
+   * @brief Run a Sunshine helper as the desktop user, inheriting only its lifetime pipe.
+   * @param argument Internal helper option.
+   * @param lifetime_pipe Inheritable read handle passed as a decimal argument.
+   * @return Process handle owned by the caller, or nullptr on failure.
+   */
+  HANDLE launch_desktop_user_helper(std::wstring_view argument, HANDLE lifetime_pipe);
 
   /**
    * @brief Read the current Windows high-resolution performance counter.

@@ -277,6 +277,7 @@ namespace remote_microphone {
     std::condition_variable changed;  ///< Wakes the sink worker for audio or cancellation.
     sink_state_e state {sink_state_e::pending};  ///< Current initialization lifetime state.
     std::deque<pcm_frame_t> frames;  ///< At most the newest decoded frame.
+    std::shared_ptr<void> session_resource;  ///< Resource released even when the sink worker is blocked.
   };
 
   detail::sink_mailbox_t::sink_mailbox_t():
@@ -302,6 +303,7 @@ namespace remote_microphone {
     }
     impl_->state = sink_state_e::failed;
     impl_->frames.clear();
+    impl_->session_resource.reset();
     impl_->changed.notify_all();
     return true;
   }
@@ -310,7 +312,15 @@ namespace remote_microphone {
     std::lock_guard lock {impl_->mutex};
     impl_->state = sink_state_e::canceled;
     impl_->frames.clear();
+    impl_->session_resource.reset();
     impl_->changed.notify_all();
+  }
+
+  void detail::sink_mailbox_t::hold_while_ready(std::shared_ptr<void> resource) {
+    std::lock_guard lock {impl_->mutex};
+    if (impl_->state == sink_state_e::ready) {
+      impl_->session_resource = std::move(resource);
+    }
   }
 
   bool detail::sink_mailbox_t::write(std::span<const std::int16_t> samples) {

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstring>
 #include <future>
+#include <memory>
 #include <span>
 #include <thread>
 #include <utility>
@@ -222,6 +223,29 @@ TEST(RemoteMicrophoneSinkMailboxTests, CancellationPreventsLateActivationAndAudi
   EXPECT_FALSE(mailbox->activate());
   EXPECT_FALSE(mailbox->fail());
   EXPECT_FALSE(mailbox->write(frame));
+}
+
+TEST(RemoteMicrophoneSinkMailboxTests, ReleasesSessionResourceOnCancellationOrFailure) {
+  for (const bool canceled : {false, true}) {
+    remote_microphone::detail::sink_mailbox_t mailbox;
+    ASSERT_TRUE(mailbox.activate());
+    auto lifetime = std::make_shared<int>(0);
+    const std::weak_ptr<int> observer = lifetime;
+    mailbox.hold_while_ready(std::move(lifetime));
+    ASSERT_FALSE(observer.expired());
+
+    if (canceled) {
+      mailbox.cancel();
+    } else {
+      EXPECT_TRUE(mailbox.fail());
+    }
+    EXPECT_TRUE(observer.expired());
+
+    auto late_resource = std::make_shared<int>(0);
+    const std::weak_ptr<int> late_observer = late_resource;
+    mailbox.hold_while_ready(std::move(late_resource));
+    EXPECT_TRUE(late_observer.expired());
+  }
 }
 
 TEST(RemoteMicrophoneSinkMailboxTests, KeepsOnlyNewestFrameWithoutAddingAWait) {

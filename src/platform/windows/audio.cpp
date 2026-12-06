@@ -10,6 +10,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <format>
 #include <functional>
 #include <type_traits>
@@ -24,6 +25,7 @@
 #include <synchapi.h>
 
 // local includes
+#include "misc.h"
 #include "remote_microphone_sink.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -315,14 +317,14 @@ namespace platf::audio {
     constexpr UINT32 remote_microphone_buffer_frames = 2 * remote_microphone_frames;  ///< Maximum queued device frames.
     constexpr REFERENCE_TIME remote_microphone_buffer_duration = 400'000;  ///< Requested buffer duration in 100 ns units.
 
-    /** @brief Find the main VB-CABLE render endpoint without selecting a default or ambiguous device. */
-    device_t find_vb_cable(IMMDeviceEnumerator &enumerator) {
+    /** @brief Find the unique active main VB-CABLE endpoint in the requested direction. */
+    device_t find_vb_cable(IMMDeviceEnumerator &enumerator, EDataFlow flow) {
       collection_t devices;
       UINT count {};
-      if (FAILED(enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devices)) ||
-          FAILED(devices->GetCount(&count))) {
+      if (FAILED(enumerator.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &devices)) || FAILED(devices->GetCount(&count))) {
         return {};
       }
+      const std::wstring_view friendly_name = flow == eRender ? L"CABLE Input (VB-Audio Virtual Cable)" : L"CABLE Output (VB-Audio Virtual Cable)";
       device_t result;
       for (UINT index = 0; index < count; ++index) {
         device_t candidate;
@@ -332,7 +334,7 @@ namespace platf::audio {
         }
         PROPVARIANT name {};
         const bool matches = SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR &&
-                             name.pwszVal && std::wstring_view {name.pwszVal} == L"CABLE Input (VB-Audio Virtual Cable)";
+                             name.pwszVal && std::wstring_view {name.pwszVal} == friendly_name;
         PropVariantClear(&name);
         if (matches) {
           if (result) {
@@ -343,7 +345,125 @@ namespace platf::audio {
       }
       return result;
     }
+
+    /** @brief Bind the desktop user's microphone defaults to the active microphone session. */
+    class remote_microphone_input_t {
+    public:
+      remote_microphone_input_t(bool managed, remote_microphone::detail::sink_mailbox_t &mailbox) {
+        if (!managed) {
+          return;
+        }
+        SECURITY_ATTRIBUTES attributes {sizeof(attributes), nullptr, TRUE};
+        HANDLE read_pipe {};
+        HANDLE write_pipe {};
+        if (CreatePipe(&read_pipe, &write_pipe, &attributes, 0)) {
+          const handle_t reader {read_pipe};
+          handle_t lifetime {write_pipe};
+          if (SetHandleInformation(write_pipe, HANDLE_FLAG_INHERIT, 0)) {
+            child.reset(launch_desktop_user_helper(utf_utils::from_utf8(remote_microphone_helper_argument), read_pipe));
+            if (child) {
+              // Teardown closes the pipe even when the render thread is blocked in WASAPI.
+              mailbox.hold_while_ready(std::shared_ptr<void> {lifetime.release(), CloseHandle});
+            }
+          }
+        }
+        if (!child) {
+          BOOST_LOG(warning) << "Remote microphone: automatic Windows input selection could not start"sv;
+        }
+      }
+
+      ~remote_microphone_input_t() {
+        if (child) {
+          DWORD status {};
+          if (WaitForSingleObject(child.get(), INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(child.get(), &status) || status != 0) {
+            BOOST_LOG(warning) << "Remote microphone: automatic Windows input selection or restoration failed"sv;
+          }
+        }
+      }
+
+    private:
+      handle_t child;  ///< Desktop-user helper process.
+    };
   }  // namespace
+
+  bool detail::with_remote_microphone_default(
+    const std::wstring &target,
+    const std::function<input_roles_t()> &read_defaults,
+    const std::function<bool(std::size_t, const std::wstring &)> &set_default,
+    const std::function<void()> &wait_for_disconnect
+  ) {
+    const auto previous = read_defaults();
+    std::array<bool, std::tuple_size_v<input_roles_t>> switched {};
+    bool success = true;
+    for (std::size_t role = 0; role < previous.size(); ++role) {
+      if (!previous[role].empty() && previous[role] != target) {
+        switched[role] = set_default(role, target);
+        success &= switched[role];
+      }
+    }
+
+    wait_for_disconnect();
+    const auto current = read_defaults();
+    for (std::size_t role = 0; role < previous.size(); ++role) {
+      if (switched[role] && current[role] == target) {
+        success &= set_default(role, previous[role]);
+      }
+    }
+    return success;
+  }
+
+  int run_remote_microphone_input_helper(const char *pipe_argument) {
+    const std::string_view value {pipe_argument};
+    std::uintptr_t raw_handle {};
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), raw_handle);
+    if (error != std::errc {} || end != value.data() + value.size()) {
+      return 1;
+    }
+    const auto pipe = reinterpret_cast<HANDLE>(raw_handle);
+    if (GetFileType(pipe) != FILE_TYPE_PIPE) {
+      return 1;
+    }
+    const handle_t lifetime {pipe};
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, nullptr, nullptr)) {
+      return GetLastError() == ERROR_BROKEN_PIPE ? 0 : 1;
+    }
+
+    const co_init_t com;
+    device_enum_t enumerator;
+    policy_t policy;
+    if (FAILED(com.result) || FAILED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, (void **) &enumerator)) || FAILED(CoCreateInstance(CLSID_CPolicyConfigClient, nullptr, CLSCTX_ALL, IID_IPolicyConfig, (void **) &policy))) {
+      return 1;
+    }
+    auto cable = find_vb_cable(*enumerator, eCapture);
+    wstring_t target;
+    if (!cable || FAILED(cable->GetId(&target))) {
+      return 1;
+    }
+
+    const auto success = detail::with_remote_microphone_default(
+      target.get(),
+      [&] {
+        detail::input_roles_t defaults;
+        for (std::size_t role = 0; role < defaults.size(); ++role) {
+          device_t device;
+          wstring_t id;
+          if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eCapture, static_cast<ERole>(role), &device)) && SUCCEEDED(device->GetId(&id))) {
+            defaults[role] = id.get();
+          }
+        }
+        return defaults;
+      },
+      [&](std::size_t role, const std::wstring &id) {
+        return SUCCEEDED(policy->SetDefaultEndpoint(id.c_str(), static_cast<ERole>(role)));
+      },
+      [&] {
+        char unused {};
+        DWORD read {};
+        ReadFile(pipe, &unused, sizeof(unused), &read, nullptr);
+      }
+    );
+    return success ? 0 : 1;
+  }
 
   void detail::interleave_microphone_pcm(std::span<const std::int16_t> mono, std::int16_t *stereo) {
     for (auto sample : mono) {
@@ -377,7 +497,7 @@ namespace platf::audio {
     endpoint_t endpoint;
     EDataFlow flow {};
     if (id == L"vb_cable") {
-      device = find_vb_cable(*enumerator);
+      device = find_vb_cable(*enumerator, eRender);
     } else if (!id.empty() && id.find(L'\0') == std::wstring::npos) {
       enumerator->GetDevice(id.c_str(), (IMMDevice **) &device);
     }
@@ -435,6 +555,7 @@ namespace platf::audio {
     if (!mailbox.activate()) {
       return;
     }
+    const remote_microphone_input_t default_input {id == L"vb_cable", mailbox};
 
     BOOST_LOG(info) << "Encrypted remote microphone enabled on UDP port "sv << port;
     std::uint64_t writes {};

@@ -33,8 +33,10 @@ The fork's Windows AMD64 installer configures the `vb_cable` sink when
 `microphone_sink` has no saved value. It includes the original VB-CABLE driver
 package by [VB-Audio](https://www.vb-cable.com/). VB-CABLE is donationware and
 participation is welcome. Windows may need a restart after driver installation.
-Select **CABLE Output (VB-Audio Virtual Cable)** as the microphone in the
-receiving app and enable microphone forwarding in VoidLink.
+Enable microphone forwarding in VoidLink. Sunshine selects **CABLE Output
+(VB-Audio Virtual Cable)** as the Windows user's default input while forwarding
+is active and restores the previous input when forwarding ends. An app that uses
+a specific microphone can select **CABLE Output** directly.
 
 For a different Windows audio route:
 

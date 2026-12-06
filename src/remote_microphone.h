@@ -139,6 +139,14 @@ namespace remote_microphone {
       void cancel();
 
       /**
+       * @brief Hold a session resource until sink failure or cancellation.
+       *
+       * Release must be bounded and must not call into the mailbox.
+       * @param resource Resource whose final release ends its session lifetime.
+       */
+      void hold_while_ready(std::shared_ptr<void> resource);
+
+      /**
        * @brief Queue the newest decoded frame without adding a playout delay.
        * @param samples One complete mono 48 kHz frame.
        * @return True when the ready sink accepted the frame without replacing queued audio.

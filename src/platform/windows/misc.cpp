@@ -539,6 +539,46 @@ namespace platf {
     HeapFree(GetProcessHeap(), 0, list);
   }
 
+  HANDLE launch_desktop_user_helper(std::wstring_view argument, HANDLE lifetime_pipe) {
+    std::array<wchar_t, 32768> executable;
+    const auto length = GetModuleFileNameW(nullptr, executable.data(), executable.size());
+    if (!length || length >= executable.size()) {
+      return nullptr;
+    }
+    auto command = std::format(L"\"{}\" {} {}", executable.data(), argument, reinterpret_cast<std::uintptr_t>(lifetime_pipe));
+    STARTUPINFOEXW startup {};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.lpAttributeList = allocate_proc_thread_attr_list(1);
+    if (!startup.lpAttributeList) {
+      return nullptr;
+    }
+    auto free_attributes = util::fail_guard([&] {
+      free_proc_thread_attr_list(startup.lpAttributeList);
+    });
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &lifetime_pipe, sizeof(lifetime_pipe), nullptr, nullptr)) {
+      return nullptr;
+    }
+
+    PROCESS_INFORMATION child {};
+    const DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
+    if (is_running_as_system()) {
+      const auto token = retrieve_users_token(false);
+      if (!token) {
+        return nullptr;
+      }
+      auto close_token = util::fail_guard([token] {
+        CloseHandle(token);
+      });
+      if (!CreateProcessAsUserW(token, executable.data(), command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &startup.StartupInfo, &child)) {
+        return nullptr;
+      }
+    } else if (!CreateProcessW(executable.data(), command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &startup.StartupInfo, &child)) {
+      return nullptr;
+    }
+    CloseHandle(child.hThread);
+    return child.hProcess;
+  }
+
   /**
    * @brief Create a `bp::child` object from the results of launching a process.
    * @param process_launched A boolean indicating if the launch was successful.

@@ -898,10 +898,11 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             The exact Core Audio output-device UID on macOS. On Windows, use the exact WASAPI playback endpoint ID
-            or `vb_cable` for the main VB-CABLE playback endpoint.
+            or `vb_cable` for automatic VB-CABLE routing. With `vb_cable`, Sunshine temporarily selects
+            CABLE Output as the Windows user's default input while the client forwards its microphone.
             An empty value disables microphone forwarding. Select a dedicated virtual playback device and choose
             its corresponding recording device in the app that needs the microphone. Use a separate endpoint
-            for host audio capture. Microphone forwarding does not change the default audio devices.
+            for host audio capture. For explicit endpoint IDs, input selection is manual.
             @note{Requires a client supporting the encrypted VoidLink microphone extension. Ordinary Moonlight
             clients do not gain microphone support from this host setting alone.}
             @note{Only one streaming session can own the microphone receiver. If the configured device is unavailable,

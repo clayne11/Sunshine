@@ -41,6 +41,9 @@
 #include "main.h"
 #include "nvhttp.h"
 #include "platform/permissions.h"
+#ifdef _WIN32
+  #include "platform/windows/remote_microphone_sink.h"
+#endif
 #include "process.h"
 #include "system_tray.h"
 #include "upnp.h"
@@ -234,6 +237,10 @@ int main(int argc, char *argv[]) {
   // Avoid searching the PATH in case a user has configured their system insecurely
   // by placing a user-writable directory in the system-wide PATH variable.
   SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+
+  if (argc == 3 && std::string_view {argv[1]} == platf::audio::remote_microphone_helper_argument) {
+    return platf::audio::run_remote_microphone_input_helper(argv[2]);
+  }
 
   setlocale(LC_ALL, "C");
 #endif

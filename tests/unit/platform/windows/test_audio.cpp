@@ -44,6 +44,52 @@ TEST(WindowsRemoteMicrophone, FailsWhenConfiguredRenderEndpointIsMissing) {
   EXPECT_EQ(mailbox.state(), remote_microphone::detail::sink_state_e::failed);
 }
 
+TEST(WindowsRemoteMicrophone, RestoresEachPreviousDefaultAfterDisconnect) {
+  using namespace platf::audio::detail;
+  const input_roles_t previous {L"console-mic", L"multimedia-mic", L"cable"};
+  auto current = previous;
+  EXPECT_TRUE(with_remote_microphone_default(
+    L"cable",
+    [&] {
+      return current;
+    },
+    [&](std::size_t role, const std::wstring &id) {
+      EXPECT_NE(role, 2);
+      current[role] = id;
+      return true;
+    },
+    [&] {
+      EXPECT_EQ(current, (input_roles_t {L"cable", L"cable", L"cable"}));
+    }
+  ));
+  EXPECT_EQ(current, previous);
+}
+
+TEST(WindowsRemoteMicrophone, PreservesManualChangesAndSkipsMissingOrFailedDefaults) {
+  using namespace platf::audio::detail;
+  input_roles_t current {L"console-mic", L"", L"communications-mic"};
+  EXPECT_FALSE(with_remote_microphone_default(
+    L"cable",
+    [&] {
+      return current;
+    },
+    [&](std::size_t role, const std::wstring &id) {
+      EXPECT_NE(role, 1);
+      EXPECT_EQ(id, L"cable");
+      if (role == 2) {
+        return false;
+      }
+      current[role] = id;
+      return true;
+    },
+    [&] {
+      EXPECT_EQ(current[0], L"cable");
+      current[0] = L"manually-selected-mic";
+    }
+  ));
+  EXPECT_EQ(current, (input_roles_t {L"manually-selected-mic", L"", L"communications-mic"}));
+}
+
 namespace platf::audio::tests {
   std::vector<WAVEFORMATEXTENSIBLE> virtual_sink_waveformats(WORD channel_count);
   int initialize_audio_control(const std::function<std::remove_pointer_t<decltype(&CoCreateInstance)>> &create_instance);
