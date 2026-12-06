@@ -1180,8 +1180,9 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             frame rate. Sunshine removes the display after the last client disconnects or if startup fails.
             Windows requires an installed, enabled [SudoVDA](https://github.com/SudoMaker/SudoVDA) 0.2 driver.
             The fork's Windows AMD64 installer includes SudoVDA and enables this option when no value has been set.
-            Sunshine uses the virtual display as its capture target. Windows gets a stable monitor identity for each
-            paired client. The host captures one display at a time, so each device can use its own mode in turn.
+            On Windows, the first client creates the capture display using its requested mode and a stable monitor
+            identity for that pairing. Additional clients share the same desktop without changing its mode.
+            The display stays available until the last client disconnects, even if the first client leaves earlier.
             On macOS 12.3 and later, video capture for a session-owned virtual display uses ScreenCaptureKit. The
             capture stream resolves the current virtual display when it starts, allowing a recreated display to be
             captured after reconnect. Host audio uses Sunshine's native capture path.

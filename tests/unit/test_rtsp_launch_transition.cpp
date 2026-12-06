@@ -130,3 +130,13 @@ TEST(RtspLaunchTransitionTests, TimeoutReleasesOnlyAnUnusedInheritedDisplay) {
   EXPECT_FALSE(rtsp_stream::should_force_virtual_display_cleanup(true, false, 1));
   EXPECT_FALSE(rtsp_stream::should_force_virtual_display_cleanup(false, false, 0));
 }
+
+TEST(RtspLaunchTransitionTests, QuitDoesNotDiscardAnotherClientsPendingLaunch) {
+  pending_launch_cleanup_t cleanup;
+  auto pending = make_launch_session();
+  pending->client_cert = "joining-client";
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(std::move(pending)));
+  EXPECT_TRUE(rtsp_stream::quit_client_if_shared("leaving-client"));
+  EXPECT_TRUE(rtsp_stream::launch_session_pending());
+  EXPECT_FALSE(rtsp_stream::quit_client_if_shared("joining-client"));
+}

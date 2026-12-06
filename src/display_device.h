@@ -202,11 +202,11 @@ namespace display_device {
   [[nodiscard]] bool create_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
   /**
-   * @brief Check whether an existing virtual display matches a launch session.
-   * @param session Authenticated client identity and requested mode to compare.
-   * @return True when the live display was created for the same certificate and tuple.
+   * @brief Check whether a paired client can reuse the live virtual display.
+   * @param session Client identity and requested display mode.
+   * @return True when Windows can reuse the current monitor or macOS can reuse its matching mode.
    */
-  [[nodiscard]] bool virtual_display_matches(const rtsp_stream::launch_session_t &session);
+  [[nodiscard]] bool can_reuse_virtual_display(const rtsp_stream::launch_session_t &session);
 
   /**
    * @brief Get the Windows capture name reserved for the session-owned virtual monitor.

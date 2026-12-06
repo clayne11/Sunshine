@@ -11,6 +11,7 @@ extern "C" {
 }
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <format>
@@ -30,8 +31,8 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
-#include "remote_microphone.h"
 #include "nvhttp.h"
+#include "remote_microphone.h"
 #include "rtsp.h"
 #include "stream.h"
 #include "sync.h"
@@ -617,8 +618,7 @@ namespace rtsp_stream {
             if (active_session_count == 0) {
               const auto owner_released = display_device::destroy_virtual_display(discarded->id);
               if (should_force_virtual_display_cleanup(config::video.virtual_display, owner_released, active_session_count)) {
-                // A reconnect can reuse a display owned by the session that just
-                // stopped. With no active or pending session, it is now stale.
+                // The pending session reused a display whose creator already left.
                 display_device::destroy_virtual_display();
               }
             }
@@ -666,13 +666,13 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Check whether a pending launch matches the live virtual display.
-     * @return True only when both exist and carry the same client identity and mode tuple.
+     * @brief Check whether a pending launch can reuse the live virtual display.
+     * @return True while a compatible launch is pending.
      */
-    [[nodiscard]] bool session_pending_matches_virtual_display() {
+    [[nodiscard]] bool pending_launch_can_reuse_virtual_display() {
       std::lock_guard lock {_launch_mutex};
       const auto pending = launch_event.view(0s);
-      return pending && display_device::virtual_display_matches(*pending);
+      return pending && display_device::can_reuse_virtual_display(*pending);
     }
 
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
@@ -727,13 +727,30 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Clear by cert state.
+     * @brief Clear sessions for the paired client.
      *
-     * @param cert Certificate data or object used by the operation.
+     * @param cert Paired client certificate.
+     * @param only_if_shared Preserve the application and display if another client is active or joining.
+     * @return True if client-specific cleanup was performed.
      */
-    void clear_by_cert(std::string_view cert) {
-      launch_transition_guard_t transition {config::video.virtual_display};
+    bool clear_by_cert(std::string_view cert, bool only_if_shared = false) {
+      launch_transition_guard_t transition {config::video.virtual_display || only_if_shared};
       auto lg = _session_slots.lock();
+      if (only_if_shared) {
+        std::lock_guard launch_lock {_launch_mutex};
+        const auto pending = launch_event.view(0s);
+        const bool another_pending = pending && pending->client_cert != cert;
+        const bool another_active = std::ranges::any_of(*_session_slots, [cert](const auto &slot) {
+          return stream::session::client_cert(*slot) != cert && stream::session::state(*slot) != stream::session::state_e::STOPPING;
+        });
+        if (!another_pending && !another_active) {
+          return false;
+        }
+        if (pending && !another_pending) {
+          raised_timer.cancel();
+          launch_event.pop();
+        }
+      }
       for (auto i = _session_slots->begin(); i != _session_slots->end();) {
         auto &slot = *(*i);
         if (stream::session::client_cert(slot) == cert) {
@@ -744,6 +761,7 @@ namespace rtsp_stream {
           i++;
         }
       }
+      return true;
     }
 
     /**
@@ -821,8 +839,8 @@ namespace rtsp_stream {
     return server.session_pending();
   }
 
-  bool launch_session_pending_matches_virtual_display() {
-    return server.session_pending_matches_virtual_display();
+  bool pending_launch_can_reuse_virtual_display() {
+    return server.pending_launch_can_reuse_virtual_display();
   }
 
   void launch_session_clear(uint32_t launch_session_id) {
@@ -847,6 +865,14 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
+  }
+
+  bool quit_client_if_shared(std::string_view cert) {
+    if (!server.clear_by_cert(cert, true)) {
+      return false;
+    }
+    input::terminate_gamepads(cert);
+    return true;
   }
 
   /**
@@ -1420,6 +1446,7 @@ namespace rtsp_stream {
       }
     }
 
+    launch_transition_guard_t transition {config::video.virtual_display};
     auto stream_session = stream::session::alloc(config, session);
     if (!rtsp_server->insert(stream_session, session.id)) {
       respond(sock, session, &option, 503, "Service Unavailable", req->sequenceNumber, {});

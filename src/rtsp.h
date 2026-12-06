@@ -7,10 +7,11 @@
 // standard includes
 #include <array>
 #include <atomic>
-#include <mutex>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <string_view>
 
 // local includes
 #include "crypto.h"
@@ -144,9 +145,9 @@ namespace rtsp_stream {
 
   /**
    * @brief Check whether the pending launch can reuse the current virtual display.
-   * @return True when a launch is pending for the same paired client and requested mode.
+   * @return True when the pending launch can use the live virtual display.
    */
-  [[nodiscard]] bool launch_session_pending_matches_virtual_display();
+  [[nodiscard]] bool pending_launch_can_reuse_virtual_display();
 
   /**
    * @brief Clear state for the specified launch session.
@@ -170,6 +171,13 @@ namespace rtsp_stream {
    * @param cert Certificate data or object used by the operation.
    */
   void terminate_sessions_by_cert(std::string_view cert);
+
+  /**
+   * @brief Quit only the requesting client if a different client is still using or joining the shared stream.
+   * @param cert Paired identity that requested Quit Session.
+   * @return True when the shared app and other clients were left running.
+   */
+  [[nodiscard]] bool quit_client_if_shared(std::string_view cert);
 
   /**
    * @brief Runs the RTSP server loop.

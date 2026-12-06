@@ -2332,7 +2332,7 @@ namespace stream {
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {
         const bool preserve_virtual_display {
-          config::video.virtual_display && rtsp_stream::launch_session_pending_matches_virtual_display()
+          config::video.virtual_display && rtsp_stream::pending_launch_can_reuse_virtual_display()
         };
         bool revert_display_config {config::video.dd.config_revert_on_disconnect};
         if (proc::proc.running()) {
@@ -2349,12 +2349,16 @@ namespace stream {
           display_device::revert_configuration();
         }
 
-        if (!preserve_virtual_display) {
 #ifdef _WIN32
+        if (!preserve_virtual_display) {
           display_device::destroy_virtual_display();
-#endif
+        }
+        platf::streaming_will_stop();
+#else
+        if (!preserve_virtual_display) {
           platf::streaming_will_stop();
         }
+#endif
       }
 
       BOOST_LOG(debug) << "Session ended"sv;

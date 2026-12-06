@@ -1230,7 +1230,7 @@ namespace display_device {
 #endif
   }
 
-  bool virtual_display_matches(const rtsp_stream::launch_session_t &session) {
+  bool can_reuse_virtual_display(const rtsp_stream::launch_session_t &session) {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
 #ifdef __APPLE__
     return ::virtual_display_get_id() != 0 && VIRTUAL_DISPLAY_OWNERSHIP.matches(
@@ -1240,8 +1240,7 @@ namespace display_device {
                                                 session.fps
                                               );
 #elif defined(_WIN32)
-    return windows_virtual_display && VIRTUAL_DISPLAY_OWNERSHIP.matches(session.client_cert, session.width, session.height, session.fps) &&
-           !windows_virtual_display->name().empty();
+    return !session.client_cert.empty() && windows_virtual_display && !windows_virtual_display->name().empty();
 #else
     (void) session;
     return false;

@@ -15,13 +15,14 @@
   #include "src/video.h"
 
   #include <cstdlib>
+  #include <memory>
   #include <tuple>
   #include <windows.h>
 
 namespace platf::dxgi {
   /** @brief Initialize Windows capture shaders before the hardware capture test. */
   int init();
-}
+}  // namespace platf::dxgi
 #endif
 
 TEST(VirtualDisplayOwnership, RejectsInvalidAndCompetingOwners) {
@@ -64,7 +65,7 @@ TEST(VirtualDisplayOwnership, ForcedResetClearsReservationAndCreatedState) {
   EXPECT_TRUE(ownership.reserve(42));
 }
 
-TEST(VirtualDisplayOwnership, ReconnectReuseRequiresExactClientAndRequestedTuple) {
+TEST(VirtualDisplayOwnership, MatchesExactCreatorIdentityAndMode) {
   display_device::virtual_display_ownership_t ownership;
 
   ASSERT_TRUE(ownership.reserve(41));
@@ -94,6 +95,7 @@ TEST(WindowsVirtualDisplay, RejectsInvalidModeAndUnpairedLaunch) {
   session.height = 1080;
   session.fps = 60;
   EXPECT_FALSE(display_device::create_virtual_display(video, session));
+  EXPECT_FALSE(display_device::can_reuse_virtual_display(session));
   EXPECT_FALSE(display_device::virtual_display_capture_name());
 }
 
@@ -117,8 +119,30 @@ TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) 
 
     ASSERT_TRUE(display_device::reserve_virtual_display(video, client.id));
     ASSERT_TRUE(display_device::create_virtual_display(video, client));
-    ASSERT_TRUE(display_device::virtual_display_matches(client));
+    ASSERT_TRUE(display_device::can_reuse_virtual_display(client));
     ASSERT_TRUE(display_device::virtual_display_capture_name());
+
+    const auto guest_launch = std::make_shared<rtsp_stream::launch_session_t>();
+    auto &guest = *guest_launch;
+    guest.id = client.id + 1;
+    guest.client_cert = "other-paired-client";
+    guest.width = 1280;
+    guest.height = 720;
+    guest.fps = 30;
+    const auto shared_capture = display_device::virtual_display_capture_name();
+    EXPECT_TRUE(display_device::can_reuse_virtual_display(guest));
+    EXPECT_FALSE(display_device::reserve_virtual_display(video, guest.id));
+    EXPECT_FALSE(display_device::destroy_virtual_display(guest.id));
+    EXPECT_EQ(display_device::virtual_display_capture_name(), shared_capture);
+    {
+      auto clear_guest = util::fail_guard([&guest] {
+        rtsp_stream::launch_session_clear(guest.id);
+      });
+      ASSERT_TRUE(rtsp_stream::launch_session_raise(guest_launch));
+      EXPECT_TRUE(rtsp_stream::pending_launch_can_reuse_virtual_display());
+    }
+    guest.client_cert.clear();
+    EXPECT_FALSE(display_device::can_reuse_virtual_display(guest));
     const auto source = utf_utils::from_utf8(*display_device::virtual_display_capture_name());
     DEVMODEW mode {};
     mode.dmSize = sizeof(mode);

@@ -7,8 +7,8 @@
 
 // standard includes
 #include <algorithm>
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -1598,7 +1598,13 @@ namespace nvhttp {
     auto appid = util::from_view(get_arg(args, "appid"));
 
     auto current_appid = proc::proc.running();
-    if (current_appid > 0) {
+    const bool no_active_sessions = rtsp_stream::session_count() == 0;
+#ifdef _WIN32
+    const bool join_running_app = config::video.virtual_display && !no_active_sessions && current_appid == appid && current_appid > 0;
+#else
+    constexpr bool join_running_app = false;
+#endif
+    if (current_appid > 0 && !join_running_app) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
@@ -1606,7 +1612,9 @@ namespace nvhttp {
       return;
     }
 
-    host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+    if (!join_running_app) {
+      host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+    }
     auto launch_session = make_launch_session(host_audio, args, *verified_client);
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
@@ -1620,10 +1628,9 @@ namespace nvhttp {
       return;
     }
 
-    const bool no_active_sessions = rtsp_stream::session_count() == 0;
-    if (!no_active_sessions && config::video.virtual_display && !display_device::virtual_display_matches(*launch_session)) {
+    if (!no_active_sessions && config::video.virtual_display && !display_device::can_reuse_virtual_display(*launch_session)) {
       tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "The active virtual display belongs to another client or requested mode");
+      tree.put("root.<xmlattr>.status_message", "The active virtual display cannot be reused by this session");
       tree.put("root.gamesession", 0);
       return;
     }
@@ -1668,7 +1675,7 @@ namespace nvhttp {
       }
     }
 
-    if (appid > 0) {
+    if (appid > 0 && !join_running_app) {
       auto err = proc::proc.execute((int) appid, launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
@@ -1779,10 +1786,10 @@ namespace nvhttp {
       return;
     }
 
-    if (!no_active_sessions && config::video.virtual_display && !display_device::virtual_display_matches(*launch_session)) {
+    if (!no_active_sessions && config::video.virtual_display && !display_device::can_reuse_virtual_display(*launch_session)) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "The active virtual display belongs to another client or requested mode");
+      tree.put("root.<xmlattr>.status_message", "The active virtual display cannot be reused by this session");
       return;
     }
 
@@ -1854,6 +1861,7 @@ namespace nvhttp {
    */
   void cancel(resp_https_t response, req_https_t request) {
     request_timing_t request_timing {"/cancel"sv};
+    rtsp_stream::launch_transition_guard_t launch_transition {config::video.virtual_display};
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
@@ -1868,6 +1876,20 @@ namespace nvhttp {
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
 
+#ifdef _WIN32
+    if (config::video.virtual_display) {
+      const auto verified_client = verified_client_registry().find(request->remote_endpoint());
+      if (!verified_client) {
+        tree.put("root.cancel", 0);
+        tree.put("root.<xmlattr>.status_code", 401);
+        tree.put("root.<xmlattr>.status_message", "Authenticated client identity is unavailable for this HTTPS connection");
+        return;
+      }
+      if (rtsp_stream::quit_client_if_shared(verified_client->cert)) {
+        return;
+      }
+    }
+#endif
     rtsp_stream::terminate_sessions();
 
     if (proc::proc.running() > 0) {
