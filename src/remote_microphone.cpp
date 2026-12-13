@@ -824,6 +824,7 @@ namespace remote_microphone {
             return;
           }
 
+          sink->select_default_input();
           BOOST_LOG(info) << "Encrypted remote microphone enabled on UDP port "sv << port;
           std::uint64_t sink_writes {};
           std::uint64_t sink_drops {};

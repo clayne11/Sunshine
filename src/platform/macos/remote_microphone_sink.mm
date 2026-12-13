@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <thread>
 #include <vector>
 
 // local includes
@@ -172,6 +173,44 @@ namespace platf::remote_microphone {
       return matches;
     }
 
+    /** @brief System input selector, independent of both playback defaults. */
+    constexpr AudioObjectPropertyAddress default_input_address {
+      kAudioHardwarePropertyDefaultInputDevice,
+      kAudioObjectPropertyScopeGlobal,
+      kAudioObjectPropertyElementMain
+    };
+
+    /** @brief Read the current input, returning unknown if there is no restorable default. */
+    AudioDeviceID default_input() {
+      AudioDeviceID current = kAudioObjectUnknown;
+      UInt32 size = sizeof(current);
+      const auto status = AudioObjectGetPropertyData(kAudioObjectSystemObject, &default_input_address, 0, nullptr, &size, &current);
+      if (status != noErr || size != sizeof(current)) {
+        BOOST_LOG(warning) << "Remote microphone: cannot read the Mac default input: " << ca::Status(status);
+        return kAudioObjectUnknown;
+      }
+      return current;
+    }
+
+    /** @brief Request a default input change and give Core Audio time to publish it on the sink worker. */
+    bool set_default_input(AudioDeviceID device) {
+      const auto status = AudioObjectSetPropertyData(kAudioObjectSystemObject, &default_input_address, 0, nullptr, sizeof(device), &device);
+      if (status != noErr) {
+        BOOST_LOG(warning) << "Remote microphone: cannot set the Mac default input: " << ca::Status(status);
+        return false;
+      }
+      // A quick disconnect can otherwise race the asynchronous system property change.
+      for (int poll = 0; poll < 10; ++poll) {
+        if (default_input() == device) {
+          return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds {10});
+      }
+      BOOST_LOG(warning) << "Remote microphone: Mac input change requested but not yet confirmed";
+      // Keep ownership of a successful request. Restore still checks the actual input.
+      return true;
+    }
+
     /**
      * @brief HAL output unit sink pinned to one Core Audio device.
      */
@@ -192,6 +231,9 @@ namespace platf::remote_microphone {
        * @brief Stop and dispose the output unit.
        */
       ~hal_sink_t() override {
+        if (input_override_.restore(default_input, set_default_input)) {
+          BOOST_LOG(info) << "Remote microphone: requested restoration of the previous Mac input";
+        }
         if (started_) {
           AudioOutputUnitStop(outputUnit_);
         }
@@ -202,6 +244,24 @@ namespace platf::remote_microphone {
           AudioComponentInstanceDispose(outputUnit_);
         }
         report_telemetry(true);
+      }
+
+      /** @brief Switch only if the configured output also offers a selectable input. */
+      void select_default_input() override {
+        const AudioObjectPropertyAddress address {
+          kAudioDevicePropertyDeviceCanBeDefaultDevice,
+          kAudioDevicePropertyScopeInput,
+          kAudioObjectPropertyElementMain
+        };
+        UInt32 selectable = 0;
+        UInt32 size = sizeof(selectable);
+        if (AudioObjectGetPropertyData(device_, &address, 0, nullptr, &size, &selectable) != noErr || !selectable) {
+          BOOST_LOG(warning) << "Remote microphone: configured device cannot be the Mac default input; continuing with explicit routing";
+          return;
+        }
+        if (input_override_.select(device_, default_input, set_default_input)) {
+          BOOST_LOG(info) << "Remote microphone: requested forwarded device as Mac default input";
+        }
       }
 
       /**
@@ -386,6 +446,7 @@ namespace platf::remote_microphone {
       }
 
       AudioDeviceID device_ {kAudioObjectUnknown};  ///< Explicit Core Audio output device ID.
+      detail::input_override_t input_override_;  ///< Worker-owned default input for this session.
       AudioUnit outputUnit_ {};  ///< HAL output unit pinned to device_.
       detail::pcm_ring_t ring_;  ///< Bounded producer-to-render PCM ring.
       detail::sink_telemetry_t telemetry_;  ///< Lock-free callback and ring counters.

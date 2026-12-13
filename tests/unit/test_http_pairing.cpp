@@ -487,14 +487,16 @@ namespace {
     }
 
     /**
-     * @brief Wait for a request to enter the pending pairing registry.
+     * @brief Wait for a request that is still awaiting PIN approval.
      *
      * @return The operator-facing pairing identifier, or an empty string on timeout.
      */
     static std::string wait_for_pending_pairing() {
       for (int attempt = 0; attempt < 100; ++attempt) {
-        if (const auto pending = get_pending_pairings(); !pending.empty()) {
-          return pending.front().id;
+        for (const auto &pending : get_pending_pairings()) {
+          if (pending.awaiting_pin) {
+            return pending.id;
+          }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds {10});
       }
@@ -620,13 +622,12 @@ TEST_F(PairingHttpHandlerTest, RetriedGetservercertReplacesAbandonedHandshake) {
   auto pin_result = pin_task.get_future();
   std::jthread pin_thread {std::move(pin_task)};
 
-  // PIN approval answers the held request and advances the session past the certificate
-  // phase, so it no longer appears in the pending list.
+  // PIN approval leaves the handshake visible for cancellation but not another PIN.
   EXPECT_NE(first_response.get().find("status_code=\"200\""), std::string::npos);
-  for (int attempt = 0; attempt < 100 && !get_pending_pairings().empty(); ++attempt) {
-    std::this_thread::sleep_for(std::chrono::milliseconds {10});
-  }
-  EXPECT_TRUE(get_pending_pairings().empty());
+  const auto in_progress = get_pending_pairings();
+  ASSERT_EQ(in_progress.size(), 1U);
+  EXPECT_EQ(in_progress.front().id, first_pairing_id);
+  EXPECT_FALSE(in_progress.front().awaiting_pin);
 
   // A fresh getservercert for the same client replaces the abandoned handshake instead
   // of failing with 409 until the session expires.
@@ -807,6 +808,29 @@ TEST_F(PairingSessionRegistryTest, CancellationRemovesOnlySelectedPendingSession
   const auto pending = get_pending_pairings();
   ASSERT_EQ(pending.size(), 1);
   EXPECT_EQ(pending.front().id, second_pairing_id);
+}
+
+TEST_F(PairingSessionRegistryTest, IncompleteRequestCanBeCancelledAfterPinSubmission) {
+  auto session = pending_session("retry", "Laptop", "192.0.2.10");
+  session.last_phase = PAIR_PHASE::GETSERVERCERT;
+  std::string original_pairing_id;
+  ASSERT_EQ(insert_pair_session(std::move(session), original_pairing_id), pair_session_insert_e::ADDED);
+
+  const auto pending = get_pending_pairings();
+  ASSERT_EQ(pending.size(), 1);
+  EXPECT_EQ(pending.front().id, original_pairing_id);
+  EXPECT_FALSE(pending.front().awaiting_pin);
+  EXPECT_FALSE(pin(original_pairing_id, "1234", "Laptop"));
+
+  ASSERT_TRUE(cancel_pairing(original_pairing_id));
+  std::string retry_pairing_id;
+  ASSERT_EQ(insert_pair_session(pending_session("retry", "Laptop", "192.0.2.10"), retry_pairing_id), pair_session_insert_e::ADDED);
+  EXPECT_NE(retry_pairing_id, original_pairing_id);
+  EXPECT_FALSE(cancel_pairing(original_pairing_id));
+  const auto retry = get_pending_pairings();
+  ASSERT_EQ(retry.size(), 1);
+  EXPECT_EQ(retry.front().id, retry_pairing_id);
+  EXPECT_TRUE(retry.front().awaiting_pin);
 }
 
 TEST_F(PairingSessionRegistryTest, RemoveSessionErasesItsUniqueId) {

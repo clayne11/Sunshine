@@ -902,7 +902,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             CABLE Output as the Windows user's default input while the client forwards its microphone.
             An empty value disables microphone forwarding. Select a dedicated virtual playback device and choose
             its corresponding recording device in the app that needs the microphone. Use a separate endpoint
-            for host audio capture. For explicit endpoint IDs, input selection is manual.
+            for host audio capture. Explicit Windows endpoint IDs require manual input selection.
+            On macOS, Sunshine temporarily selects the configured device as
+            the default input when supported and restores the previous input on disconnect unless
+            you selected a different one. The default output remains unchanged.
             @note{Requires a client supporting the encrypted VoidLink microphone extension. Ordinary Moonlight
             clients do not gain microphone support from this host setting alone.}
             @note{Only one streaming session can own the microphone receiver. If the configured device is unavailable,

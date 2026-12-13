@@ -1,8 +1,9 @@
-# Maintaining the macOS virtual-display fork
+# Maintaining the Windows and macOS Sunshine fork
 
 This fork starts from official Sunshine tag `v2026.906.222525`
 (`cb72dffa3233c5815cd5ba88f09f049dd679ba75`). Its upstream history is retained.
-The macOS virtual-display work is a small, optional layer above that baseline.
+Use `main` for both Windows and macOS. Platform-specific implementations share
+the streaming protocol, configuration, and tests.
 
 ## Scope and origin
 
@@ -77,6 +78,8 @@ only when an observed failure and a focused test demonstrate that it is needed.
 The macOS receiver supports VoidLink's encrypted microphone extension and sends
 received voice to an explicitly selected Core Audio output UID. A virtual device
 such as Loopback Pass-Thru or BlackHole makes it available as a Mac microphone.
+The sink worker selects the virtual input only after the receiver is active and
+restores the prior input on disconnect if the user has not switched devices.
 No vendor SDK or driver is bundled. Global host-audio taps exclude Sunshine's own
 output; the microphone sink remains silent until that exclusion is active.
 See [setup and release checks](remote-microphone.md). Keep the receiver and
@@ -96,11 +99,10 @@ or changing the resolution during a stream.
 
 ## Taking upstream updates
 
-Keep `upstream` pointed at `SunshineStream/Sunshine`, and keep the default branch free
-of local feature changes. Fetch upstream tags and choose a stable release. Create
-a new integration branch from the feature branch, then rebase the local commits
-onto that release. Do not rewrite the deployed branch or delete the prior
-working build while validating an update.
+Keep `upstream` pointed at `SunshineStream/Sunshine`. Fetch upstream tags and choose
+a stable release. Merge it on a temporary branch based on `main`, then test both
+platforms before integrating it into `main`. Keep the prior working builds available
+for rollback.
 
 For each update, compare the upstream macOS display, capture, input, audio,
 launch/resume, and session teardown changes with this patch set. Drop a local

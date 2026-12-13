@@ -14,7 +14,7 @@
               {{ pendingPairings.length ? $t('pin.select_pairing') : $t('pin.no_pending_pairings') }}
             </option>
             <option v-for="pairing in pendingPairings" :key="pairing.id" :value="pairing.id">
-              {{ pairing.name || $t('pin.unknown_device') }} — {{ pairing.address || $t('pin.unknown_address') }}
+              {{ pairing.name || $t('pin.unknown_device') }} — {{ pairing.address || $t('pin.unknown_address') }} — {{ isAwaitingPin(pairing) ? $t('pin.awaiting_pin') : $t('pin.pairing_in_progress') }}
             </option>
           </select>
           <button
@@ -26,6 +26,13 @@
           >
             <x :size="18" class="icon"></x>
           </button>
+        </div>
+        <div
+          v-if="selectedPairing && !isAwaitingPin(selectedPairing)"
+          class="alert alert-warning mt-2 mb-2"
+          role="status"
+        >
+          {{ $t('pin.pairing_in_progress_detail') }}
         </div>
         <div class="input-group mt-2">
           <label for="pin-input" class="visually-hidden">{{ $t('navbar.pin') }}</label>
@@ -41,7 +48,7 @@
           </span>
           <input v-model="name" type="text" :placeholder="`${$t('pin.device_name')}`" id="name-input" class="form-control" required />
         </div>
-        <button type="submit" class="btn btn-primary">
+        <button type="submit" class="btn btn-primary" :disabled="!selectedPairing || !isAwaitingPin(selectedPairing)">
           <forward :size="18" class="icon"></forward>
           {{ $t('pin.send') }}
         </button>
@@ -92,9 +99,14 @@
     beforeUnmount() {
       window.clearInterval(this.refreshTimer);
     },
+    computed: {
+      selectedPairing() {
+        return this.pendingPairings.find((pairing) => pairing.id === this.selectedPairingId) || null;
+      },
+    },
     methods: {
       /**
-       * Refresh the authenticated list of pairing requests awaiting approval.
+       * Refresh the authenticated list of incomplete pairing requests.
        */
       async loadPendingPairings() {
         try {
@@ -114,6 +126,10 @@
         }
       },
 
+      /** @brief Check whether this request can still receive a PIN. */
+      isAwaitingPin(pairing) {
+        return pairing?.awaiting_pin !== false;
+      },
       /**
        * Apply the entered PIN only to the pairing request selected by the operator.
        */
@@ -121,6 +137,10 @@
         this.status = null;
         if (!this.selectedPairingId) {
           this.status = {type: 'danger', message: this.i18n.t('pin.select_pairing_required')};
+          return;
+        }
+        if (!this.selectedPairing || !this.isAwaitingPin(this.selectedPairing)) {
+          this.status = {type: 'warning', message: this.i18n.t('pin.pair_already_submitted')};
           return;
         }
 
