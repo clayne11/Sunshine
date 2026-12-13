@@ -2,10 +2,19 @@
  * @file tests/unit/test_virtual_display_ownership.cpp
  * @brief Test pure virtual-display launch ownership transitions.
  */
+// test includes
 #include "../tests_common.h"
+
+// local includes
 #include "src/display_device.h"
 
 #ifdef _WIN32
+  // standard includes
+  #include <cstdlib>
+  #include <memory>
+  #include <tuple>
+
+  // local includes
   #include "src/config.h"
   #include "src/platform/common.h"
   #include "src/platform/windows/utf_utils.h"
@@ -14,9 +23,7 @@
   #include "src/utility.h"
   #include "src/video.h"
 
-  #include <cstdlib>
-  #include <memory>
-  #include <tuple>
+  // platform includes
   #include <windows.h>
 
 namespace platf::dxgi {
@@ -85,6 +92,35 @@ TEST(WindowsVirtualDisplay, SeparatesPairedClientIdentities) {
   EXPECT_NE(client_identity("pairing-certificate-a"), client_identity("pairing-certificate-b"));
 }
 
+TEST(WindowsVirtualDisplay, RetryIdentityIsStableAndIsolatedByModeAndClient) {
+  using namespace platf::windows_virtual_display;
+  rtsp_stream::launch_session_t client {};
+  client.client_cert = "test-a";
+  client.width = 2420;
+  client.height = 1668;
+  client.fps = 60;
+  const auto retry = mode_identity(client);
+  EXPECT_NE(retry, client_identity(client.client_cert));
+  EXPECT_EQ(retry, mode_identity(client));
+  client.fps = 120;
+  EXPECT_NE(retry, mode_identity(client));
+  client.fps = 60;
+  client.width = 1920;
+  EXPECT_NE(retry, mode_identity(client));
+  client.width = 2420;
+  client.client_cert = "test-b";
+  EXPECT_NE(retry, mode_identity(client));
+}
+
+TEST(WindowsVirtualDisplay, OnlyScalesAnIndependentLiveDisplayOnFinalAttempt) {
+  using platf::windows_virtual_display::can_scale_virtual_source;
+  EXPECT_FALSE(can_scale_virtual_source(true, 1920, 1080, false));
+  EXPECT_FALSE(can_scale_virtual_source(false, 1920, 1080, true));
+  EXPECT_FALSE(can_scale_virtual_source(true, 0, 1080, true));
+  EXPECT_FALSE(can_scale_virtual_source(true, 1920, 0, true));
+  EXPECT_TRUE(can_scale_virtual_source(true, 1920, 1080, true));
+}
+
 TEST(WindowsVirtualDisplay, RejectsInvalidModeAndUnpairedLaunch) {
   config::video_t video {};
   video.virtual_display = true;
@@ -113,6 +149,10 @@ TEST(WindowsVirtualDisplay, CreatesAndRecreatesClientModesWithInstalledDriver) {
     rtsp_stream::launch_session_t client {};
     client.id = width;
     client.client_cert = std::to_string(client.id);
+    // Optionally reproduce a Windows display configuration cached for a real paired monitor.
+    if (const auto *certificate = std::getenv("SUNSHINE_TEST_SUDOVDA_CERT"); certificate && width == 2420) {
+      client.client_cert = certificate;
+    }
     client.width = width;
     client.height = height;
     client.fps = fps;

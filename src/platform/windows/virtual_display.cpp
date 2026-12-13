@@ -22,7 +22,7 @@
 
 // platform includes
 #include <windows.h>
-
+// MinGW setupapi.h requires the base Windows types above.
 #include <setupapi.h>
 #include <winioctl.h>
 
@@ -107,7 +107,7 @@ namespace platf::windows_virtual_display {
     }
 
     /** @brief Find the independent desktop source for the exact driver-created target. */
-    std::wstring find_source(const target_t &target) {
+    std::wstring find_source(const target_t &target, DISPLAYCONFIG_SOURCE_MODE *current = nullptr) {
       UINT32 path_count {}, mode_count {};
       if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
         return {};
@@ -132,6 +132,13 @@ namespace platf::windows_virtual_display {
         return {};
       }
 
+      if (current) {
+        const auto index = path->sourceInfo.modeInfoIdx;
+        if (index >= mode_count || modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || modes[index].id != path->sourceInfo.id || !same_adapter(modes[index].adapterId, path->sourceInfo.adapterId)) {
+          return {};
+        }
+        *current = modes[index].sourceMode;
+      }
       DISPLAYCONFIG_SOURCE_DEVICE_NAME name {};
       name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
       name.header.size = sizeof(name);
@@ -221,6 +228,10 @@ namespace platf::windows_virtual_display {
     return crypto::hash("sunshine-windows-virtual-display:" + std::string {certificate});
   }
 
+  crypto::sha256_t mode_identity(const rtsp_stream::launch_session_t &session) {
+    return crypto::hash("sunshine-windows-virtual-mode:" + std::to_string(session.width) + "x" + std::to_string(session.height) + "@" + std::to_string(session.fps) + ":" + session.client_cert);
+  }
+
   std::unique_ptr<display_t> create(const rtsp_stream::launch_session_t &session) {
     if (session.client_cert.empty()) {
       BOOST_LOG(error) << "A paired client identity is required to create a Windows virtual display";
@@ -234,16 +245,16 @@ namespace platf::windows_virtual_display {
       "Sunshine",
       {}
     };
-    const auto identity = client_identity(session.client_cert);
-    std::memcpy(&request.id, identity.data(), sizeof(request.id));
-    constexpr char hex[] = "0123456789ABCDEF";
-    for (size_t i = 0; i < sizeof(request.serial) - 1; ++i) {
-      const auto byte = identity[i / 2];
-      request.serial[i] = hex[i % 2 == 0 ? byte >> 4 : byte & 0xf];
-    }
-
     constexpr int max_attempts = 2;
     for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+      // Keep working desktop layouts. On retry, avoid reloading the same cached monitor settings.
+      const auto identity = attempt == 1 ? client_identity(session.client_cert) : mode_identity(session);
+      std::memcpy(&request.id, identity.data(), sizeof(request.id));
+      constexpr char hex[] = "0123456789ABCDEF";
+      for (size_t i = 0; i < sizeof(request.serial) - 1; ++i) {
+        const auto byte = identity[i / 2];
+        request.serial[i] = hex[i % 2 == 0 ? byte >> 4 : byte & 0xf];
+      }
       auto handle = open_driver();
       std::array<std::uint8_t, 4> version {};
       watchdog_t watchdog {};
@@ -266,7 +277,7 @@ namespace platf::windows_virtual_display {
       auto display = std::make_unique<sudo_display_t>(std::move(handle), request.id, target);
       display->start_watchdog(watchdog.timeout);
       std::optional<LONG> change_result;
-      const auto deadline = std::chrono::steady_clock::now() + 4s;
+      const auto deadline = std::chrono::steady_clock::now() + 2500ms;
       do {
         if (auto source = find_source(target); !source.empty() && set_mode(source, session, change_result)) {
           BOOST_LOG(info) << "Prepared Windows virtual display " << utf_utils::to_utf8(source) << " at "
@@ -279,6 +290,14 @@ namespace platf::windows_virtual_display {
       const auto outcome = change_result ? "Windows mode change result " + std::to_string(*change_result) : "independent display source unavailable";
       BOOST_LOG(warning) << "SudoVDA attempt " << attempt << '/' << max_attempts << " timed out at "
                          << session.width << 'x' << session.height << '@' << session.fps << " Hz: " << outcome;
+      // Re-query the actual owned target. Never use the default desktop or a cloned path.
+      DISPLAYCONFIG_SOURCE_MODE current {};
+      const auto source = find_source(target, &current);
+      if (can_scale_virtual_source(!source.empty(), current.width, current.height, attempt == max_attempts)) {
+        BOOST_LOG(warning) << "Using independent virtual display " << utf_utils::to_utf8(source)
+                           << " at " << current.width << 'x' << current.height << " with stream scaling";
+        return display;
+      }
       // Remove the failed monitor before asking Windows to attach a new one.
       display.reset();
       if (attempt < max_attempts) {

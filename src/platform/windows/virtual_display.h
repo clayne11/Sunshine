@@ -35,6 +35,14 @@ namespace platf::windows_virtual_display {
    */
   crypto::sha256_t client_identity(std::string_view certificate);
 
+  /** @brief Derive a second stable monitor identity isolated from other modes of this client. */
+  crypto::sha256_t mode_identity(const rtsp_stream::launch_session_t &session);
+
+  /** @brief Allow scaling only from a live, independent source after exact mode negotiation fails. */
+  constexpr bool can_scale_virtual_source(bool independent, unsigned width, unsigned height, bool final_attempt) {
+    return final_attempt && independent && width > 0 && height > 0;
+  }
+
   /**
    * @brief Create and configure a SudoVDA monitor for the client's requested mode.
    * @param session Paired launch with a validated resolution and frame rate.
