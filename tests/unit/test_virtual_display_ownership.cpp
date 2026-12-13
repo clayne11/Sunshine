@@ -145,10 +145,11 @@ TEST(WindowsVirtualDisplay, CreatesAndRecreatesClientModesWithInstalledDriver) {
   auto cleanup = util::fail_guard([] {
     display_device::destroy_virtual_display();
   });
-  for (const auto &[width, height, fps] : {std::tuple {2266, 1488, 60}, std::tuple {1920, 1080, 120}, std::tuple {2420, 1668, 60}, std::tuple {2420, 1668, 60}}) {
+  // Reuse the same monitor at a new resolution, then at a new refresh rate.
+  for (const auto &[width, height, fps] : {std::tuple {2266, 1488, 60}, std::tuple {1920, 1080, 120}, std::tuple {2420, 1668, 60}, std::tuple {2420, 1668, 60}, std::tuple {1920, 1080, 60}}) {
     rtsp_stream::launch_session_t client {};
     client.id = width;
-    client.client_cert = std::to_string(client.id);
+    client.client_cert = "mode-switch-test";
     // Optionally reproduce a Windows display configuration cached for a real paired monitor.
     if (const auto *certificate = std::getenv("SUNSHINE_TEST_SUDOVDA_CERT"); certificate && width == 2420) {
       client.client_cert = certificate;

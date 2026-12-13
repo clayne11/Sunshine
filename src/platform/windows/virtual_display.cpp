@@ -106,8 +106,8 @@ namespace platf::windows_virtual_display {
       return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
     }
 
-    /** @brief Find the independent desktop source for the exact driver-created target. */
-    std::wstring find_source(const target_t &target, DISPLAYCONFIG_SOURCE_MODE *current = nullptr) {
+    /** @brief Query the independent source and optionally apply a mode to that exact target. */
+    std::wstring find_source(const target_t &target, DISPLAYCONFIG_SOURCE_MODE *current = nullptr, const rtsp_stream::launch_session_t *apply = nullptr) {
       UINT32 path_count {}, mode_count {};
       if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
         return {};
@@ -132,12 +132,22 @@ namespace platf::windows_virtual_display {
         return {};
       }
 
-      if (current) {
+      if (current || apply) {
         const auto index = path->sourceInfo.modeInfoIdx;
         if (index >= mode_count || modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE || modes[index].id != path->sourceInfo.id || !same_adapter(modes[index].adapterId, path->sourceInfo.adapterId)) {
           return {};
         }
-        *current = modes[index].sourceMode;
+        if (current) {
+          *current = modes[index].sourceMode;
+        }
+        if (apply) {
+          // Use a fresh topology after the baseline change. Preserve all other displays and positions.
+          modes[index].sourceMode.width = apply->width;
+          modes[index].sourceMode.height = apply->height;
+          path->targetInfo.refreshRate = {static_cast<UINT32>(apply->fps) * 1000u, 1000u};
+          const auto status = SetDisplayConfig(path_count, paths.data(), mode_count, modes.data(), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE);
+          BOOST_LOG(info) << "SudoVDA SetDisplayConfig result " << status;
+        }
       }
       DISPLAYCONFIG_SOURCE_DEVICE_NAME name {};
       name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
@@ -149,12 +159,13 @@ namespace platf::windows_virtual_display {
 
     /**
      * @brief Apply the requested desktop resolution and refresh to the virtual source.
+     * @param target Driver-created monitor, resolved again after the baseline mode change.
      * @param source Independent Windows display source.
      * @param session Requested display mode.
      * @param change_result Receives the Windows result code if a mode change was attempted.
      * @return True once Windows reports the requested mode.
      */
-    bool set_mode(const std::wstring &source, const rtsp_stream::launch_session_t &session, std::optional<LONG> &change_result) {
+    bool set_mode(const target_t &target, const std::wstring &source, const rtsp_stream::launch_session_t &session, std::optional<LONG> &change_result) {
       const auto matches = [&session](const DEVMODEW &mode) {
         return mode.dmPelsWidth == static_cast<DWORD>(session.width) &&
                mode.dmPelsHeight == static_cast<DWORD>(session.height) &&
@@ -163,15 +174,26 @@ namespace platf::windows_virtual_display {
       };
       DEVMODEW mode {};
       mode.dmSize = sizeof(mode);
-      if (EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode) && matches(mode)) {
-        return true;
+      if (!EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode)) {
+        return false;
+      }
+      // Poll for convergence without resetting the display on every poll.
+      if (change_result) {
+        return matches(mode);
       }
       mode.dmPelsWidth = session.width;
       mode.dmPelsHeight = session.height;
       mode.dmDisplayFrequency = session.fps;
       mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-      change_result = ChangeDisplaySettingsExW(source.c_str(), &mode, nullptr, CDS_RESET, nullptr);
-      return EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode) && matches(mode);
+      change_result = ChangeDisplaySettingsExW(source.c_str(), &mode, nullptr, CDS_UPDATEREGISTRY, nullptr);
+      BOOST_LOG(info) << "SudoVDA baseline " << session.fps << " Hz result " << *change_result;
+      if (*change_result != DISP_CHANGE_SUCCESSFUL && session.fps > 1 && find_source(target) == source) {
+        mode.dmDisplayFrequency = session.fps - 1;
+        change_result = ChangeDisplaySettingsExW(source.c_str(), &mode, nullptr, CDS_UPDATEREGISTRY, nullptr);
+        BOOST_LOG(info) << "SudoVDA alternate " << session.fps - 1 << " Hz result " << *change_result;
+      }
+      return find_source(target, nullptr, &session) == source &&
+             EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode) && matches(mode);
     }
 
     /** @brief Own one installed-driver monitor and keep its watchdog alive. */
@@ -279,7 +301,7 @@ namespace platf::windows_virtual_display {
       std::optional<LONG> change_result;
       const auto deadline = std::chrono::steady_clock::now() + 2500ms;
       do {
-        if (auto source = find_source(target); !source.empty() && set_mode(source, session, change_result)) {
+        if (auto source = find_source(target); !source.empty() && set_mode(target, source, session, change_result)) {
           BOOST_LOG(info) << "Prepared Windows virtual display " << utf_utils::to_utf8(source) << " at "
                           << session.width << 'x' << session.height << '@' << session.fps << " Hz";
           return display;
