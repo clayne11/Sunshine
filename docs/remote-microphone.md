@@ -17,9 +17,14 @@ host apps.
    checkout and copy the `uid` of the intended virtual device.
 3. Enable microphone forwarding in a compatible VoidLink client and grant
    the client microphone permission. Reconnect after changing the host setting.
-4. Select the virtual device as the input in the receiving Mac app. To use it
-   in apps that follow the system input, select it in macOS Sound settings.
-   Apps with their own input selection may need a separate change.
+4. Set receiving apps to follow the macOS default input. When forwarding starts,
+   Sunshine selects the input on the configured virtual device. On disconnect it
+   restores your previous input unless you selected a different one. Apps pinned
+   to a specific microphone may still need their own input setting.
+
+Automatic switching requires a current default input and a virtual device that
+macOS accepts as a default input. If switching fails, the configured audio route
+still receives the microphone. Sunshine leaves the playback output unchanged.
 
 Keep the Mac's normal playback output selected. Do not use the same virtual
 device for both streamed host audio and the remote microphone, and do not add
@@ -47,7 +52,7 @@ describes how an output becomes an input available to other apps.
 Only one session can own the microphone receiver. An unavailable endpoint does not
 redirect received voice to the speakers, and failure to initialize the receiver
 does not stop video or host audio. Disconnecting releases the receiver and its
-device. Sunshine does not change the system input or output defaults.
+device. Ending a session also releases any temporary input selection.
 
 Audio sink initialization and disposal run in one isolated worker so a
 stalled audio driver cannot block RTSP, video, or session teardown. If that
@@ -99,6 +104,10 @@ particular client, driver, or host app. Check all of the following on the target
 setup before calling microphone forwarding ready:
 
 - Speak from the iPad and observe the virtual input and receiving app meters.
+- On macOS, start with a different input selected in Sound settings. Verify that
+  connecting with forwarding enabled selects the virtual input and disconnecting
+  restores the previous input. Repeat with forwarding off, then with a manual
+  change during forwarding. Both should preserve your own selection.
 - Play host audio simultaneously and check that it does not enter the virtual
   microphone through digital routing.
 - Pause and resume microphone forwarding, then disconnect and reconnect several

@@ -15,6 +15,41 @@
 namespace platf::remote_microphone {
   namespace detail {
     /**
+     * @brief Track a temporary default input on the microphone sink worker.
+     * @details A zero Core Audio ID means unknown. Never claim a pre-existing
+     *          selection or undo a selection made by the user during the stream.
+     */
+    class input_override_t {
+    public:
+      /** @brief Save the current input only when switching succeeds. */
+      template<class Read, class Write>
+      bool select(std::uint32_t target, Read read, Write write) {
+        if (!target || selected_) {
+          return false;
+        }
+        const auto previous = read();
+        if (!previous || previous == target || !write(target)) {
+          return false;
+        }
+        previous_ = previous;
+        selected_ = target;
+        return true;
+      }
+
+      /** @brief Restore the previous input once if the forwarded device is still selected. */
+      template<class Read, class Write>
+      bool restore(Read read, Write write) {
+        const auto selected = selected_;
+        selected_ = 0;
+        return selected && read() == selected && write(previous_);
+      }
+
+    private:
+      std::uint32_t previous_ {};  ///< Default input before forwarding.
+      std::uint32_t selected_ {};  ///< Device selected by this sink, or zero when unowned.
+    };
+
+    /**
      * @brief Lock-free counters collected by the Core Audio sink.
      *
      * The render callback updates these counters without taking a lock or
@@ -115,6 +150,9 @@ namespace platf::remote_microphone {
      * @brief Destroy the sink and release its Core Audio output unit.
      */
     virtual ~sink_t();
+
+    /** @brief Select the forwarding device as input after the session accepts this sink. */
+    virtual void select_default_input() = 0;
 
     /**
      * @brief Queue microphone samples for the selected virtual output device.

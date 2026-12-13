@@ -158,7 +158,7 @@
     "audio_sink_placeholder_macos": "BlackHole 2ch",
     "audio_sink_placeholder_windows": "Speakers (High Definition Audio Device)",
     "microphone_sink": "Forwarded Microphone Device",
-    "microphone_sink_desc": "Exact Core Audio UID of the virtual output device that receives the client's microphone. Leave blank to disable microphone forwarding.",
+    "microphone_sink_desc": "Exact Core Audio UID of the virtual device that receives the client's microphone. Sunshine selects its input while forwarding and restores the previous input on disconnect unless you choose another one. Leave blank to disable forwarding.",
     "microphone_sink_placeholder": "Exact Core Audio device UID",
     "microphone_sink_desc_windows": "Exact Windows playback endpoint ID of a dedicated virtual audio device. Run tools\\audio-info.exe to list the IDs. Select the paired recording device in the receiving app and keep host audio on another endpoint. Leave blank to disable microphone forwarding.",
     "microphone_sink_placeholder_windows": "Exact Windows playback endpoint ID",

@@ -838,7 +838,9 @@ editing the `conf` file in a text editor. Use the examples as reference.
             The exact Core Audio output-device UID on macOS or the exact WASAPI playback endpoint ID on Windows.
             An empty value disables microphone forwarding. Select a dedicated virtual playback device and choose
             its corresponding recording device in the app that needs the microphone. Use a separate endpoint
-            for host audio capture. Microphone forwarding does not change the default audio devices.
+            for host audio capture. On macOS, Sunshine temporarily selects the configured device as
+            the default input when supported and restores the previous input on disconnect unless
+            you selected a different one. The default output remains unchanged.
             @note{Requires a client supporting the encrypted VoidLink microphone extension. Ordinary Moonlight
             clients do not gain microphone support from this host setting alone.}
             @note{Only one streaming session can own the microphone receiver. If the configured device is unavailable,
