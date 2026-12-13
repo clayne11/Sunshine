@@ -19,6 +19,7 @@
   #include "src/platform/common.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
+  #include "src/platform/windows/virtual_display_ready.h"
   #include "src/rtsp.h"
   #include "src/utility.h"
   #include "src/video.h"
@@ -90,6 +91,75 @@ TEST(WindowsVirtualDisplay, SeparatesPairedClientIdentities) {
   using platf::windows_virtual_display::client_identity;
   EXPECT_EQ(client_identity("pairing-certificate-a"), client_identity("pairing-certificate-a"));
   EXPECT_NE(client_identity("pairing-certificate-a"), client_identity("pairing-certificate-b"));
+}
+
+TEST(WindowsVirtualDisplay, ProbesImmediatelyWhenOwnedSourceIsActive) {
+  display_device::EnumeratedDeviceList devices(1);
+  devices.front().m_display_name = "virtual";
+  devices.front().m_info.emplace();
+  EXPECT_TRUE(platf::windows_virtual_display::wait_until_active([] {
+    return std::optional<std::string>("virtual");
+  },
+                                                                [&] {
+                                                                  return devices;
+                                                                },
+                                                                [](auto) {
+                                                                  ADD_FAILURE() << "Unexpected wait on a ready display";
+                                                                }));
+}
+
+TEST(WindowsVirtualDisplay, WaitsForActiveOwnedSourceAcrossTopologyChanges) {
+  int polls = 0;
+  int pauses = 0;
+  EXPECT_TRUE(platf::windows_virtual_display::wait_until_active([&] {
+    return std::optional<std::string>(polls < 4 ? "old" : "new");
+  },
+                                                                [&] {
+                                                                  display_device::EnumeratedDeviceList devices;
+                                                                  if (++polls > 1) {
+                                                                    devices.resize(2);
+                                                                    devices[0].m_display_name = "physical";
+                                                                    devices[1].m_display_name = "new";
+                                                                    if (polls >= 3) {
+                                                                      devices[0].m_info.emplace();
+                                                                    }
+                                                                    if (polls >= 4) {
+                                                                      devices[1].m_info.emplace();
+                                                                    }
+                                                                  }
+                                                                  return devices;
+                                                                },
+                                                                [&](auto) {
+                                                                  ++pauses;
+                                                                }));
+  EXPECT_EQ(polls, 4);
+  EXPECT_EQ(pauses, 3);
+}
+
+TEST(WindowsVirtualDisplay, BoundsWaitAndNeverSubstitutesPhysicalOutput) {
+  std::chrono::milliseconds waited {};
+  display_device::EnumeratedDeviceList devices(1);
+  devices.front().m_display_name = "physical";
+  devices.front().m_info.emplace();
+  EXPECT_FALSE(platf::windows_virtual_display::wait_until_active([] {
+    return std::optional<std::string>("virtual");
+  },
+                                                                 [&] {
+                                                                   return devices;
+                                                                 },
+                                                                 [&](auto delay) {
+                                                                   waited += delay;
+                                                                 }));
+  EXPECT_EQ(waited.count(), 1575);
+  EXPECT_FALSE(platf::windows_virtual_display::wait_until_active([] {
+    return std::optional<std::string> {};
+  },
+                                                                 [&] {
+                                                                   return devices;
+                                                                 },
+                                                                 [](auto) {
+                                                                   ADD_FAILURE() << "Monitor was already released";
+                                                                 }));
 }
 
 TEST(WindowsVirtualDisplay, RetryIdentityIsStableAndIsolatedByModeAndClient) {

@@ -45,6 +45,8 @@ extern "C" {
 #endif
 
 #ifdef _WIN32
+  #include "platform/windows/virtual_display_ready.h"
+
 extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
@@ -3670,8 +3672,35 @@ namespace video {
     return encoder && !(encoder->flags & ALWAYS_REPROBE);
   }
 
+  /** @brief Check display readiness before touching DXGI or selecting an encoder. */
+  static bool displays_ready_for_probe() {
+#ifdef _WIN32
+    if (display_device::virtual_display_capture_name()) {
+      // The driver can report a successful mode change before enumeration catches up.
+      auto waited = 0ms;
+      const auto ready = platf::windows_virtual_display::wait_until_active(
+        display_device::virtual_display_capture_name,
+        display_device::enumerate_devices,
+        [&waited](auto delay) {
+          std::this_thread::sleep_for(delay);
+          waited += delay;
+        }
+      );
+      if (!ready) {
+        BOOST_LOG(error) << "Virtual display did not become active before encoder probing after " << waited.count() << " ms of retries";
+        return false;
+      }
+      if (waited.count()) {
+        BOOST_LOG(info) << "Virtual display active for encoder probing after " << waited.count() << " ms of retries";
+      }
+      return true;
+    }
+#endif
+    return allow_encoder_probing(display_device::enumerate_devices());
+  }
+
   int probe_encoders() {
-    if (!allow_encoder_probing(display_device::enumerate_devices())) {
+    if (!displays_ready_for_probe()) {
       // Error already logged
       return -1;
     }
