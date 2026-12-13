@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -139,8 +140,14 @@ namespace platf::windows_virtual_display {
       return DisplayConfigGetDeviceInfo(&name.header) == ERROR_SUCCESS ? name.viewGdiDeviceName : L"";
     }
 
-    /** @brief Apply the requested desktop resolution and refresh to the virtual source. */
-    bool set_mode(const std::wstring &source, const rtsp_stream::launch_session_t &session) {
+    /**
+     * @brief Apply the requested desktop resolution and refresh to the virtual source.
+     * @param source Independent Windows display source.
+     * @param session Requested display mode.
+     * @param change_result Receives the Windows result code if a mode change was attempted.
+     * @return True once Windows reports the requested mode.
+     */
+    bool set_mode(const std::wstring &source, const rtsp_stream::launch_session_t &session, std::optional<LONG> &change_result) {
       const auto matches = [&session](const DEVMODEW &mode) {
         return mode.dmPelsWidth == static_cast<DWORD>(session.width) &&
                mode.dmPelsHeight == static_cast<DWORD>(session.height) &&
@@ -156,7 +163,7 @@ namespace platf::windows_virtual_display {
       mode.dmPelsHeight = session.height;
       mode.dmDisplayFrequency = session.fps;
       mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-      ChangeDisplaySettingsExW(source.c_str(), &mode, nullptr, CDS_RESET, nullptr);
+      change_result = ChangeDisplaySettingsExW(source.c_str(), &mode, nullptr, CDS_RESET, nullptr);
       return EnumDisplaySettingsW(source.c_str(), ENUM_CURRENT_SETTINGS, &mode) && matches(mode);
     }
 
@@ -219,14 +226,6 @@ namespace platf::windows_virtual_display {
       BOOST_LOG(error) << "A paired client identity is required to create a Windows virtual display";
       return nullptr;
     }
-    auto handle = open_driver();
-    std::array<std::uint8_t, 4> version {};
-    watchdog_t watchdog {};
-    if (!handle || !driver_call(handle.get(), get_version, nullptr, 0, version.data(), version.size()) || version[0] != 0 || version[1] < 2 || !driver_call(handle.get(), get_watchdog, nullptr, 0, &watchdog, sizeof(watchdog))) {
-      BOOST_LOG(error) << "Cannot use SudoVDA. Install a compatible 0.2 driver and verify the display adapter is enabled";
-      return nullptr;
-    }
-
     add_request_t request {
       static_cast<UINT>(session.width),
       static_cast<UINT>(session.height),
@@ -243,29 +242,50 @@ namespace platf::windows_virtual_display {
       request.serial[i] = hex[i % 2 == 0 ? byte >> 4 : byte & 0xf];
     }
 
-    // The watchdog also clears an orphan following termination of the host process.
-    if (watchdog.timeout != 0 && !driver_call(handle.get(), ping_driver)) {
-      BOOST_LOG(error) << "Could not start the SudoVDA watchdog";
-      return nullptr;
-    }
-    target_t target {};
-    if (!driver_call(handle.get(), add_display, &request, sizeof(request), &target, sizeof(target))) {
-      BOOST_LOG(error) << "SudoVDA could not add the requested virtual monitor";
-      return nullptr;
-    }
-
-    auto display = std::make_unique<sudo_display_t>(std::move(handle), request.id, target);
-    display->start_watchdog(watchdog.timeout);
-    const auto deadline = std::chrono::steady_clock::now() + 4s;
-    do {
-      if (auto source = find_source(target); !source.empty() && set_mode(source, session)) {
-        BOOST_LOG(info) << "Prepared Windows virtual display " << utf_utils::to_utf8(source) << " at "
-                        << session.width << 'x' << session.height << '@' << session.fps << " Hz";
-        return display;
+    constexpr int max_attempts = 2;
+    for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+      auto handle = open_driver();
+      std::array<std::uint8_t, 4> version {};
+      watchdog_t watchdog {};
+      if (!handle || !driver_call(handle.get(), get_version, nullptr, 0, version.data(), version.size()) || version[0] != 0 || version[1] < 2 || !driver_call(handle.get(), get_watchdog, nullptr, 0, &watchdog, sizeof(watchdog))) {
+        BOOST_LOG(error) << "Cannot use SudoVDA. Install a compatible 0.2 driver and verify the display adapter is enabled";
+        return nullptr;
       }
-      std::this_thread::sleep_for(100ms);
-    } while (std::chrono::steady_clock::now() < deadline);
-    BOOST_LOG(error) << "SudoVDA did not expose an independent display at the requested client mode";
+
+      // The watchdog also clears an orphan following termination of the host process.
+      if (watchdog.timeout != 0 && !driver_call(handle.get(), ping_driver)) {
+        BOOST_LOG(error) << "Could not start the SudoVDA watchdog";
+        return nullptr;
+      }
+      target_t target {};
+      if (!driver_call(handle.get(), add_display, &request, sizeof(request), &target, sizeof(target))) {
+        BOOST_LOG(error) << "SudoVDA could not add the requested virtual monitor";
+        return nullptr;
+      }
+
+      auto display = std::make_unique<sudo_display_t>(std::move(handle), request.id, target);
+      display->start_watchdog(watchdog.timeout);
+      std::optional<LONG> change_result;
+      const auto deadline = std::chrono::steady_clock::now() + 4s;
+      do {
+        if (auto source = find_source(target); !source.empty() && set_mode(source, session, change_result)) {
+          BOOST_LOG(info) << "Prepared Windows virtual display " << utf_utils::to_utf8(source) << " at "
+                          << session.width << 'x' << session.height << '@' << session.fps << " Hz";
+          return display;
+        }
+        std::this_thread::sleep_for(100ms);
+      } while (std::chrono::steady_clock::now() < deadline);
+
+      const auto outcome = change_result ? "Windows mode change result " + std::to_string(*change_result) : "independent display source unavailable";
+      BOOST_LOG(warning) << "SudoVDA attempt " << attempt << '/' << max_attempts << " timed out at "
+                         << session.width << 'x' << session.height << '@' << session.fps << " Hz: " << outcome;
+      // Remove the failed monitor before asking Windows to attach a new one.
+      display.reset();
+      if (attempt < max_attempts) {
+        std::this_thread::sleep_for(250ms);
+      }
+    }
+    BOOST_LOG(error) << "SudoVDA did not expose an independent display at the requested client mode after retrying";
     return nullptr;
   }
 }  // namespace platf::windows_virtual_display

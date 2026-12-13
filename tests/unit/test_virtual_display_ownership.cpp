@@ -99,7 +99,7 @@ TEST(WindowsVirtualDisplay, RejectsInvalidModeAndUnpairedLaunch) {
   EXPECT_FALSE(display_device::virtual_display_capture_name());
 }
 
-TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) {
+TEST(WindowsVirtualDisplay, CreatesAndRecreatesClientModesWithInstalledDriver) {
   if (std::getenv("SUNSHINE_TEST_SUDOVDA") == nullptr) {
     GTEST_SKIP() << "Requires an idle Windows host with SudoVDA installed.";
   }
@@ -109,7 +109,7 @@ TEST(WindowsVirtualDisplay, CreatesAndRemovesTwoClientModesWithInstalledDriver) 
   auto cleanup = util::fail_guard([] {
     display_device::destroy_virtual_display();
   });
-  for (const auto &[width, height, fps] : {std::tuple {2266, 1488, 60}, std::tuple {1920, 1080, 120}}) {
+  for (const auto &[width, height, fps] : {std::tuple {2266, 1488, 60}, std::tuple {1920, 1080, 120}, std::tuple {2420, 1668, 60}, std::tuple {2420, 1668, 60}}) {
     rtsp_stream::launch_session_t client {};
     client.id = width;
     client.client_cert = std::to_string(client.id);
