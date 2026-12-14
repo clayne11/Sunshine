@@ -13,10 +13,11 @@
   #include <chrono>
   #include <cstdint>
   #include <cstring>
+  #include <limits>
   #include <string>
   #include <vector>
 
-  // platform includes
+  // lib includes
   #import <AVFoundation/AVFoundation.h>
   #import <CoreAudio/CATapDescription.h>
   #import <CoreAudio/CoreAudio.h>
@@ -51,10 +52,6 @@ namespace {
     return permission_probe_result;
   }
 }  // namespace
-
-  // standard includes
-  #include <limits>
-  #include <vector>
 
 /**
  * @brief Test parameters for processSystemAudioIOProc tests.
@@ -251,7 +248,7 @@ TEST_F(AVAudioTest, MultipleObjectsCoexist) {
  * @brief Test audio buffer initialization with various channel configurations.
  * Verifies that the audio buffer can be initialized with different channel counts.
  */
-TEST_F(AVAudioTest, InitializeAudioBuffer) {
+TEST(MacosAudioBuffer, InitializeAudioBuffer) {
   @try {
     AVAudio *avAudio = [[AVAudio alloc] init];
     uint32_t avail = 0;
@@ -445,7 +442,7 @@ TEST_F(AVAudioTest, BufferManagementEdgeCases) {
  * This exercises callback frame, buffer, timestamp-age, and producer-write
  * counters without opening a real audio device.
  */
-TEST_F(AVAudioTest, SystemAudioTelemetryRecordsSyntheticCallback) {
+TEST(MacosAudioBuffer, SystemAudioTelemetryRecordsSyntheticCallback) {
   @try {
     AVAudio *avAudio = [[AVAudio alloc] init];
     ASSERT_NE(avAudio, nil);

@@ -177,6 +177,8 @@ namespace platf {
    * @return `true` when an active system tap exists and all active taps exclude Sunshine.
    */
   [[nodiscard]] bool system_audio_tap_excludes_sunshine() noexcept;
+
+  /**
    * @brief Frames of audio the shared ring buffer holds: 200 ms at 48 kHz.
    *
    * The capture thread can run well over 100 ms late under load, and a write into a full ring loses the whole

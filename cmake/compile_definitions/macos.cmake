@@ -51,8 +51,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_img_t.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_video.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_video.m"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/capture_image.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/capture_image.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_preferences.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display_preferences.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display.mm"

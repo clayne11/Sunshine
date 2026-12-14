@@ -38,12 +38,6 @@ extern "C" {
 #include "video.h"
 #include "video_capture_groups.h"
 
-#ifdef __APPLE__
-  #include "platform/macos/virtual_display.h"
-
-  #include <CoreGraphics/CoreGraphics.h>
-#endif
-
 #ifdef _WIN32
   #include "platform/windows/virtual_display_ready.h"
 
