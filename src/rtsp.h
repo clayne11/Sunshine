@@ -133,9 +133,10 @@ namespace rtsp_stream {
    * @brief Queue a launch session until the RTSP client connects.
    *
    * @param launch_session Session state prepared by the GameStream launch handler.
-   * @return True when queued; false when another launch session is already pending.
+   * @param retry_only Replace only a matching pending launch under the virtual display transition guard.
+   * @return True when queued.
    */
-  [[nodiscard]] bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session);
+  [[nodiscard]] bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session, bool retry_only = false);
 
   /**
    * @brief Check whether a client launch is waiting for its RTSP connection.

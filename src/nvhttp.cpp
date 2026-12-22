@@ -1540,6 +1540,25 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Return the RTSP endpoint for a successful launch or resume.
+   * @param tree GameStream response.
+   * @param request Incoming HTTPS request.
+   * @param launch_session Queued RTSP session.
+   */
+  static void set_session_url(pt::ptree &tree, const req_https_t &request, const std::shared_ptr<rtsp_stream::launch_session_t> &launch_session) {
+    tree.put("root.<xmlattr>.status_code", 200);
+    tree.put(
+      "root.sessionUrl0",
+      std::format(
+        "{}{}:{}",
+        launch_session->rtsp_url_scheme,
+        net::addr_to_url_escaped_string(request->local_endpoint().address()),
+        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
+      )
+    );
+  }
+
+  /**
    * @brief Launch the requested application for a GameStream session.
    *
    * @param host_audio Host audio.
@@ -1603,18 +1622,8 @@ namespace nvhttp {
 #else
     constexpr bool join_running_app = false;
 #endif
-    if (current_appid > 0 && !join_running_app) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
-
-      return;
-    }
-
-    if (!join_running_app) {
-      host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
-    }
-    auto launch_session = make_launch_session(host_audio, args, *verified_client);
+    const bool requested_audio = join_running_app ? host_audio : util::from_view(get_arg(args, "localAudioPlayMode"));
+    auto launch_session = make_launch_session(requested_audio, args, *verified_client);
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
@@ -1627,6 +1636,23 @@ namespace nvhttp {
       return;
     }
 
+#ifdef __APPLE__
+    if (current_appid > 0 && current_appid == appid && no_active_sessions && config::video.virtual_display && display_device::can_reuse_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
+      host_audio = requested_audio;
+      set_session_url(tree, request, launch_session);
+      tree.put("root.gamesession", 1);
+      return;
+    }
+#endif
+    if (current_appid > 0 && !join_running_app) {
+      tree.put("root.resume", 0);
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
+
+      return;
+    }
+
+    host_audio = requested_audio;
     if (!no_active_sessions && config::video.virtual_display && !display_device::can_reuse_virtual_display(*launch_session)) {
       tree.put("root.<xmlattr>.status_code", 503);
       tree.put("root.<xmlattr>.status_message", "The active virtual display cannot be reused by this session");
@@ -1692,16 +1718,7 @@ namespace nvhttp {
       return;
     }
 
-    tree.put("root.<xmlattr>.status_code", 200);
-    tree.put(
-      "root.sessionUrl0",
-      std::format(
-        "{}{}:{}",
-        launch_session->rtsp_url_scheme,
-        net::addr_to_url_escaped_string(request->local_endpoint().address()),
-        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
-      )
-    );
+    set_session_url(tree, request, launch_session);
     tree.put("root.gamesession", 1);
 
     // Stream was started successfully, we will revert the config when the app or session terminates
@@ -1785,6 +1802,13 @@ namespace nvhttp {
       return;
     }
 
+#ifdef __APPLE__
+    if (no_active_sessions && config::video.virtual_display && display_device::can_reuse_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
+      set_session_url(tree, request, launch_session);
+      tree.put("root.resume", 1);
+      return;
+    }
+#endif
     if (!no_active_sessions && config::video.virtual_display && !display_device::can_reuse_virtual_display(*launch_session)) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 503);
@@ -1837,16 +1861,7 @@ namespace nvhttp {
       return;
     }
 
-    tree.put("root.<xmlattr>.status_code", 200);
-    tree.put(
-      "root.sessionUrl0",
-      std::format(
-        "{}{}:{}",
-        launch_session->rtsp_url_scheme,
-        net::addr_to_url_escaped_string(request->local_endpoint().address()),
-        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
-      )
-    );
+    set_session_url(tree, request, launch_session);
     tree.put("root.resume", 1);
 
     virtual_display_owner_id = 0;

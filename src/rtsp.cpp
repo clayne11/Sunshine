@@ -586,12 +586,20 @@ namespace rtsp_stream {
      * @note If the client does not begin streaming within the ping_timeout,
      *       the session will be discarded.
      * @param launch_session Streaming session information.
-     * @return True when queued; false when another launch session is already pending.
+     * @param retry_only Replace only a matching pending launch under the virtual display transition guard.
+     * @return True when queued.
      */
-    [[nodiscard]] bool session_raise(std::shared_ptr<launch_session_t> launch_session) {
+    [[nodiscard]] bool session_raise(std::shared_ptr<launch_session_t> launch_session, bool retry_only) {
       std::lock_guard lock {_launch_mutex};
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
+      const auto pending = launch_event.view(0s);
+      if (retry_only) {
+        // Keep the prepared display, but use fresh transport keys and a new ID.
+        // Late ANNOUNCE and timeout callbacks must fail their old ID checks.
+        if (!pending || pending->id == launch_session->id || pending->client_cert.empty() || pending->client_cert != launch_session->client_cert || pending->width != launch_session->width || pending->height != launch_session->height || pending->fps != launch_session->fps || pending->enable_hdr != launch_session->enable_hdr) {
+          return false;
+        }
+        BOOST_LOG(info) << "Reusing prepared virtual display for a retry before RTSP setup";
+      } else if (pending) {
         return false;
       }
 
@@ -813,8 +821,8 @@ namespace rtsp_stream {
   /**
    * @brief Queue a launch session until the RTSP client connects.
    */
-  bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session) {
-    return server.session_raise(std::move(launch_session));
+  bool launch_session_raise(std::shared_ptr<launch_session_t> launch_session, bool retry_only) {
+    return server.session_raise(std::move(launch_session), retry_only);
   }
 
   bool launch_session_pending() {

@@ -130,3 +130,39 @@ TEST(RtspLaunchTransitionTests, TimeoutReleasesOnlyAnUnusedInheritedDisplay) {
   EXPECT_FALSE(rtsp_stream::should_force_virtual_display_cleanup(true, false, 1));
   EXPECT_FALSE(rtsp_stream::should_force_virtual_display_cleanup(false, false, 0));
 }
+
+TEST(RtspLaunchTransitionTests, SameClientCanRetryBeforeHandshakeWithFreshSession) {
+  pending_launch_cleanup_t cleanup;
+  auto first = make_launch_session();
+  first->client_cert = "paired-ipad";
+  first->width = 2420;
+  first->height = 1668;
+  first->fps = 30;
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(first));
+
+  auto retry = make_launch_session();
+  ++retry->id;
+  retry->width = first->width;
+  retry->height = first->height;
+  retry->fps = first->fps;
+  retry->client_cert = "other";
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(retry, true));
+  retry->client_cert = first->client_cert;
+  retry->fps = 60;
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(retry, true));
+  retry->fps = first->fps;
+  retry->enable_hdr = true;
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(retry, true));
+  retry->enable_hdr = false;
+  ++retry->width;
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(retry, true));
+  --retry->width;
+  ++retry->height;
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(retry, true));
+  --retry->height;
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(first, true));
+  ASSERT_TRUE(rtsp_stream::launch_session_raise(retry, true));
+  rtsp_stream::launch_session_clear(retry->id);
+  EXPECT_FALSE(rtsp_stream::launch_session_raise(first, true));
+  EXPECT_FALSE(rtsp_stream::launch_session_pending());
+}
