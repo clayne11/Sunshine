@@ -9,16 +9,22 @@
 
   // standard includes
   #include <cstdint>
+  #include <cstring>
   #include <memory>
   #include <type_traits>
+  #include <utility>
   #include <vector>
 
   // lib includes
   #import <CoreMedia/CoreMedia.h>
+  #import <Foundation/Foundation.h>
   #import <VideoToolbox/VideoToolbox.h>
 
   // local includes
+  #include <src/platform/macos/av_img_t.h>
   #include <src/platform/macos/vt_encoder.h>
+  #include <src/utility.h>
+  #include <src/video.h>
 
 namespace {
   /**
@@ -315,5 +321,76 @@ TEST(VTEncoder, H264ExpectedFrameRateWithinLevel52IsUnchanged) {
 TEST(VTEncoder, OtherCodecsAndInvalidSizesAreNotCapped) {
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_HEVC, 3840, 2160, 120), 120);
   EXPECT_EQ(platf::vt::expected_frame_rate(kCMVideoCodecType_H264, 0, 2160, 120), 120);
+}
+
+TEST(VTEncoder, SharedDesktopEncodesBothClientSizes) {
+  if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
+    GTEST_SKIP() << "Requires HEVC hardware";
+  }
+  for (const auto &[width, height] : {std::pair {3840, 2160}, std::pair {2420, 1668}}) {
+    CVPixelBufferRef raw = nullptr;
+    ASSERT_EQ(CVPixelBufferCreate(nullptr, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, (__bridge CFDictionaryRef) @{(id) kCVPixelBufferIOSurfacePropertiesKey: @ {}}, &raw), kCVReturnSuccess);
+    cf_ptr<CVPixelBufferRef> pixels {raw};
+    ASSERT_EQ(CVPixelBufferLockBaseAddress(raw, 0), kCVReturnSuccess);
+    for (size_t plane = 0; plane < 2; ++plane) {
+      std::memset(CVPixelBufferGetBaseAddressOfPlane(raw, plane), plane == 0 ? 200 : 128, CVPixelBufferGetBytesPerRowOfPlane(raw, plane) * CVPixelBufferGetHeightOfPlane(raw, plane));
+    }
+    CVPixelBufferUnlockBaseAddress(raw, 0);
+    CMVideoFormatDescriptionRef format = nullptr;
+    ASSERT_EQ(CMVideoFormatDescriptionCreateForImageBuffer(nullptr, raw, &format), noErr);
+    cf_ptr<CMVideoFormatDescriptionRef> desc {format};
+    CMSampleTimingInfo timing {CMTimeMake(1, 60), kCMTimeZero, kCMTimeInvalid};
+    CMSampleBufferRef sample = nullptr;
+    ASSERT_EQ(CMSampleBufferCreateReadyWithImageBuffer(nullptr, raw, format, &timing, &sample), noErr);
+    cf_ptr<CMSampleBufferRef> owner {sample};
+    platf::av_img_t image {};
+    image.sample_buffer = std::make_shared<platf::av_sample_buf_t>(sample);
+    image.pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(sample);
+
+    for (const auto &[out_width, out_height] : {std::pair {3840, 2160}, std::pair {2420, 1668}}) {
+      auto encoder = platf::vt::make_encode_device(platf::pix_fmt_e::nv12);
+      ASSERT_TRUE(encoder);
+      video::config_t config {};
+      config.width = out_width;
+      config.height = out_height;
+      config.framerate = 60;
+      config.bitrate = 20000;
+      config.videoFormat = video::format_hevc;
+      ASSERT_TRUE(encoder->init_encoder(config, {video::colorspace_e::rec709, false, 8}));
+      ASSERT_EQ(encoder->convert(image), 0);
+      const auto frame = encoder->encode_frame(1, true);
+      ASSERT_FALSE(frame.data.empty()) << width << " to " << out_width;
+      EXPECT_TRUE(frame.idr);
+      EXPECT_EQ(frame.frame_index, 1u);
+
+      // Decode the actual bitstream. A nonempty packet can still be all black,
+      // stretched, or encoded at the first client's resolution.
+      auto *decoder = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+      ASSERT_NE(decoder, nullptr);
+      auto *context = avcodec_alloc_context3(decoder);
+      auto *packet = av_packet_alloc();
+      auto *decoded = av_frame_alloc();
+      auto cleanup = util::fail_guard([&] {
+        av_frame_free(&decoded);
+        av_packet_free(&packet);
+        avcodec_free_context(&context);
+      });
+      ASSERT_TRUE(context && packet && decoded);
+      ASSERT_EQ(avcodec_open2(context, decoder, nullptr), 0);
+      ASSERT_EQ(av_new_packet(packet, static_cast<int>(frame.data.size())), 0);
+      std::memcpy(packet->data, frame.data.data(), frame.data.size());
+      ASSERT_EQ(avcodec_send_packet(context, packet), 0);
+      ASSERT_EQ(avcodec_send_packet(context, nullptr), 0);
+      ASSERT_EQ(avcodec_receive_frame(context, decoded), 0);
+      ASSERT_EQ(decoded->width, out_width);
+      ASSERT_EQ(decoded->height, out_height);
+      const auto luma = [&](int x, int y) {
+        return decoded->data[0][y * decoded->linesize[0] + x];
+      };
+      EXPECT_GT(luma(out_width / 2, out_height / 2), 150);
+      EXPECT_NEAR(luma(8, out_height / 2), width < out_width ? 16 : 200, 12);
+      EXPECT_NEAR(luma(out_width / 2, 8), width > out_width ? 16 : 200, 12);
+    }
+  }
 }
 #endif

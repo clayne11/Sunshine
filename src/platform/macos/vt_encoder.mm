@@ -114,6 +114,14 @@ namespace {
       set_int_property(kVTCompressionPropertyKey_MaxKeyFrameInterval, std::numeric_limits<int>::max(), "MaxKeyFrameInterval"sv);
       apply_colorspace(colorspace);
 
+      // All clients read one capture source. Fit the whole desktop into each
+      // negotiated frame, matching the centered viewport used for input.
+      const void *key = kVTPixelTransferPropertyKey_ScalingMode;
+      const void *value = kVTScalingMode_Letterbox;
+      auto transfer = CFDictionaryCreate(nullptr, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+      set_property(kVTCompressionPropertyKey_PixelTransferProperties, transfer, "PixelTransferProperties"sv);
+      CFRelease(transfer);
+
       const auto prepare_status = VTCompressionSessionPrepareToEncodeFrames(session);
       if (prepare_status != noErr) {
         BOOST_LOG(warning) << "VTCompressionSessionPrepareToEncodeFrames failed: "sv << prepare_status;
@@ -134,10 +142,10 @@ namespace {
         return {};
       }
 
-      if (CVPixelBufferGetWidth(pixel_buffer) != (size_t) width || CVPixelBufferGetHeight(pixel_buffer) != (size_t) height) {
-        BOOST_LOG(error) << "VideoToolbox captured frame is "sv << CVPixelBufferGetWidth(pixel_buffer) << 'x' << CVPixelBufferGetHeight(pixel_buffer)
-                         << " but the session expects "sv << width << 'x' << height;
-        return {};
+      if (!reported_scaling && (CVPixelBufferGetWidth(pixel_buffer) != (size_t) width || CVPixelBufferGetHeight(pixel_buffer) != (size_t) height)) {
+        BOOST_LOG(info) << "VideoToolbox fitting shared capture "sv << CVPixelBufferGetWidth(pixel_buffer) << 'x' << CVPixelBufferGetHeight(pixel_buffer)
+                        << " into client frame "sv << width << 'x' << height;
+        reported_scaling = true;
       }
 
       {
@@ -331,6 +339,7 @@ namespace {
     int width = 0;
     int height = 0;
     int framerate = 60;
+    bool reported_scaling = false;  ///< Log a size conversion once per encoder session.
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -349,21 +358,6 @@ namespace {
    */
   class vt_encode_device final: public platf::vt_encode_device_t {
   public:
-    /**
-     * @brief Bind the device to the capture display and select the capture pixel format.
-     *
-     * @param pix_fmt Sunshine pixel format to capture and encode.
-     * @param resolution_fn Callback that resizes the capture output.
-     * @param pixel_format_fn Callback that selects the capture pixel format.
-     * @return 0 on success.
-     */
-    int init(platf::pix_fmt_e pix_fmt, platf::vt::resolution_fn_t resolution_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn) {
-      this->resolution_fn = std::move(resolution_fn);
-      // Must happen before capture starts; the capture backend snapshots it when the stream is created
-      pixel_format_fn(pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-      return 0;
-    }
-
     bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) override {
       if (client_config.videoFormat == 2) {
         BOOST_LOG(info) << "VideoToolbox encoder doesn't support AV1"sv;
@@ -373,8 +367,6 @@ namespace {
         BOOST_LOG(error) << "VideoToolbox encoder doesn't support 10-bit H.264"sv;
         return false;
       }
-
-      resolution_fn(client_config.width, client_config.height);
 
       session = std::make_unique<vt_compression_session_t>();
       const CMVideoCodecType codec = client_config.videoFormat == 1 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
@@ -408,7 +400,6 @@ namespace {
     }
 
   private:
-    platf::vt::resolution_fn_t resolution_fn;
     std::unique_ptr<vt_compression_session_t> session;
     std::shared_ptr<platf::av_sample_buf_t> sample_buffer;
     std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer;
@@ -549,16 +540,12 @@ namespace platf::vt {
     return std::min(framerate, level_limit);
   }
 
-  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, resolution_fn_t resolution_fn, const pixel_format_fn_t &pixel_format_fn) {
+  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt) {
     if (pix_fmt != pix_fmt_e::nv12 && pix_fmt != pix_fmt_e::p010) {
       BOOST_LOG(error) << "Unsupported pixel format for the VideoToolbox encoder"sv;
       return nullptr;
     }
 
-    auto device = std::make_unique<::vt_encode_device>();
-    if (device->init(pix_fmt, std::move(resolution_fn), pixel_format_fn)) {
-      return nullptr;
-    }
-    return device;
+    return std::make_unique<::vt_encode_device>();
   }
 }  // namespace platf::vt

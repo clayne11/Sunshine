@@ -392,16 +392,7 @@ namespace platf {
      * @return Constructed VideoToolbox encode device object.
      */
     std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
-      auto *capture = av_capture;
-      return vt::make_encode_device(
-        pix_fmt,
-        [capture](int width, int height) {
-          [capture setFrameWidth:width frameHeight:height];
-        },
-        [capture](int pixel_format) {
-          capture.pixelFormat = pixel_format;
-        }
-      );
+      return vt::make_encode_device(pix_fmt);
     }
   };
 
@@ -466,16 +457,7 @@ namespace platf {
      * @return Constructed VideoToolbox encode device object.
      */
     std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
-      auto *capture = sc_capture;
-      return vt::make_encode_device(
-        pix_fmt,
-        [capture](int width, int height) {
-          [capture setFrameWidth:width frameHeight:height];
-        },
-        [capture](int pixel_format) {
-          capture.pixelFormat = pixel_format;
-        }
-      );
+      return vt::make_encode_device(pix_fmt);
     }
 
     /**
