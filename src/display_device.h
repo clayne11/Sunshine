@@ -84,6 +84,13 @@ namespace display_device {
     ) const;
 
     /**
+     * @brief Check whether a paired guest can join an existing stream without changing the display.
+     * @param session Authenticated launch or resume request.
+     * @return True if the guest can share the created display.
+     */
+    [[nodiscard]] bool can_share(const rtsp_stream::launch_session_t &session) const;
+
+    /**
      * @brief Release the lifecycle only when it belongs to the caller.
      * @param launch_session_id Launch-session identifier requesting release.
      * @return True when ownership was released.
@@ -201,10 +208,19 @@ namespace display_device {
    */
   [[nodiscard]] bool create_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
+#ifdef __APPLE__
+  /**
+   * @brief Check a retry before the first stream has started.
+   * @param session Verified client and requested mode for the replacement launch.
+   * @return True only for the live display's creator and original mode.
+   */
+  [[nodiscard]] bool can_retry_virtual_display(const rtsp_stream::launch_session_t &session);
+#endif
+
   /**
    * @brief Check whether a paired client can reuse the live virtual display.
    * @param session Client identity and requested display mode.
-   * @return True when Windows can reuse the current monitor or macOS can reuse its matching mode.
+   * @return True when the client can join the existing desktop without reconfiguring it.
    */
   [[nodiscard]] bool can_reuse_virtual_display(const rtsp_stream::launch_session_t &session);
 

@@ -1617,8 +1617,8 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
     const bool no_active_sessions = rtsp_stream::session_count() == 0;
-#ifdef _WIN32
-    const bool join_running_app = config::video.virtual_display && !no_active_sessions && current_appid == appid && current_appid > 0;
+#if defined(_WIN32) || defined(__APPLE__)
+    const bool join_running_app = can_join_running_app(config::video.virtual_display, !no_active_sessions, current_appid, appid);
 #else
     constexpr bool join_running_app = false;
 #endif
@@ -1637,7 +1637,7 @@ namespace nvhttp {
     }
 
 #ifdef __APPLE__
-    if (current_appid > 0 && current_appid == appid && no_active_sessions && config::video.virtual_display && display_device::can_reuse_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
+    if (current_appid > 0 && current_appid == appid && no_active_sessions && config::video.virtual_display && display_device::can_retry_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
       host_audio = requested_audio;
       set_session_url(tree, request, launch_session);
       tree.put("root.gamesession", 1);
@@ -1803,7 +1803,7 @@ namespace nvhttp {
     }
 
 #ifdef __APPLE__
-    if (no_active_sessions && config::video.virtual_display && display_device::can_reuse_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
+    if (no_active_sessions && config::video.virtual_display && display_device::can_retry_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
       set_session_url(tree, request, launch_session);
       tree.put("root.resume", 1);
       return;

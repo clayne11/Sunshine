@@ -1183,7 +1183,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             frame rate. Sunshine removes the display after the last client disconnects or if startup fails.
             Windows requires an installed, enabled [SudoVDA](https://github.com/SudoMaker/SudoVDA) 0.2 driver.
             The fork's Windows AMD64 installer includes SudoVDA and enables this option when no value has been set.
-            On Windows, the first client creates the capture display using its requested mode and a stable monitor
+            On macOS and Windows, the first client creates the capture display using its requested mode and a stable monitor
             identity for that pairing. Additional clients share the same desktop without changing its mode.
             The display stays available until the last client disconnects, even if the first client leaves earlier.
             A paired client's explicit Quit Stream or Quit App command closes the host app, ends all streams,
@@ -1194,7 +1194,7 @@ See [remote microphone setup](remote-microphone.md) for routing and validation.
             A mode changed in macOS Displays during a session is saved for that paired client's certificate and
             requested width and height. Each client-resolution pair keeps its own saved logical and backing-pixel
             mode. Changing only the frame rate retains that mapping and uses the new connection frame rate.
-            A different client or requested resolution uses its own default or saved mode.
+            When starting a new display, a different client or requested resolution uses its own default or saved mode.
         </td>
     </tr>
     <tr>

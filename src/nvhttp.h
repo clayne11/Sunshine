@@ -33,6 +33,18 @@
 namespace nvhttp {
 
   /**
+   * @brief Decide whether a launch can join a stream without starting the application again.
+   * @param virtual_display Whether virtual display streaming is enabled.
+   * @param streaming Whether another session is active.
+   * @param current_appid Running application identifier.
+   * @param appid Requested application identifier.
+   * @return True for the same running application on a shared virtual display.
+   */
+  constexpr bool can_join_running_app(bool virtual_display, bool streaming, int current_appid, int appid) {
+    return virtual_display && streaming && current_appid > 0 && current_appid == appid;
+  }
+
+  /**
    * @brief The protocol version.
    * @details The version of the GameStream protocol we are mocking.
    * @note The negative 4th number indicates to Moonlight that this is Sunshine.

@@ -969,6 +969,10 @@ namespace display_device {
     return created_ && owner_id_ && *owner_id_ == launch_session_id;
   }
 
+  bool virtual_display_ownership_t::can_share(const rtsp_stream::launch_session_t &session) const {
+    return created_ && !session.client_cert.empty();
+  }
+
   bool virtual_display_ownership_t::matches(
     std::string_view client_certificate,
     int width,
@@ -1230,15 +1234,18 @@ namespace display_device {
 #endif
   }
 
+#ifdef __APPLE__
+  bool can_retry_virtual_display(const rtsp_stream::launch_session_t &session) {
+    std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
+    return ::virtual_display_get_id() != 0 &&
+           VIRTUAL_DISPLAY_OWNERSHIP.matches(session.client_cert, session.width, session.height, session.fps);
+  }
+#endif
+
   bool can_reuse_virtual_display(const rtsp_stream::launch_session_t &session) {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
 #ifdef __APPLE__
-    return ::virtual_display_get_id() != 0 && VIRTUAL_DISPLAY_OWNERSHIP.matches(
-                                                session.client_cert,
-                                                session.width,
-                                                session.height,
-                                                session.fps
-                                              );
+    return ::virtual_display_get_id() != 0 && VIRTUAL_DISPLAY_OWNERSHIP.can_share(session);
 #elif defined(_WIN32)
     return !session.client_cert.empty() && windows_virtual_display && !windows_virtual_display->name().empty();
 #else

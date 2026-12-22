@@ -2,14 +2,38 @@
  * @file tests/unit/test_macos_virtual_display_config.cpp
  * @brief Validate virtual-display requests without touching the desktop.
  */
+// test includes
 #include "../tests_common.h"
+
+// standard includes
+#include <string>
+#include <vector>
+
+// local includes
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/nvhttp.h"
 #include "src/rtsp.h"
 
-#include <string>
-#include <vector>
+TEST(NvHttpDisplayPreparation, OnlyJoinsTheSameRunningAppOnAnActiveVirtualDisplay) {
+  EXPECT_TRUE(nvhttp::can_join_running_app(true, true, 7, 7));
+  EXPECT_FALSE(nvhttp::can_join_running_app(false, true, 7, 7));
+  EXPECT_FALSE(nvhttp::can_join_running_app(true, false, 7, 7));
+  EXPECT_FALSE(nvhttp::can_join_running_app(true, true, 7, 8));
+  EXPECT_FALSE(nvhttp::can_join_running_app(true, true, 0, 0));
+}
+
+#ifdef __APPLE__
+TEST(MacOSVirtualDisplayConfig, MissingDisplayRejectsGuestAndRetry) {
+  rtsp_stream::launch_session_t session {};
+  session.client_cert = "paired";
+  session.width = 2420;
+  session.height = 1668;
+  session.fps = 60;
+  EXPECT_FALSE(display_device::can_reuse_virtual_display(session));
+  EXPECT_FALSE(display_device::can_retry_virtual_display(session));
+}
+#endif
 
 TEST(MacOSVirtualDisplayConfig, DisabledFeatureDoesNotCreateDisplay) {
   config::video_t video_config {};

@@ -7,6 +7,7 @@
 
 // local includes
 #include "src/display_device.h"
+#include "src/rtsp.h"
 
 #ifdef _WIN32
   // standard includes
@@ -20,7 +21,6 @@
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
   #include "src/platform/windows/virtual_display_ready.h"
-  #include "src/rtsp.h"
   #include "src/utility.h"
   #include "src/video.h"
 
@@ -71,6 +71,31 @@ TEST(VirtualDisplayOwnership, ForcedResetClearsReservationAndCreatedState) {
   EXPECT_FALSE(ownership.is_created_by(41));
   EXPECT_FALSE(ownership.matches("client-a", 2420, 1668, 30));
   EXPECT_TRUE(ownership.reserve(42));
+}
+
+TEST(VirtualDisplayOwnership, PairedGuestSharesActiveDisplayWithoutTakingOwnership) {
+  display_device::virtual_display_ownership_t ownership;
+  rtsp_stream::launch_session_t guest {};
+  guest.id = 42;
+  guest.client_cert = "tv";
+  guest.width = 2420;
+  guest.height = 1668;
+  guest.fps = 60;
+  ASSERT_TRUE(ownership.reserve(41));
+  EXPECT_FALSE(ownership.can_share(guest));
+  ASSERT_TRUE(ownership.mark_created(41, "tablet", 2420, 1668, 60));
+  EXPECT_TRUE(ownership.can_share(guest));
+  guest.width = 1920;
+  guest.height = 1080;
+  guest.fps = 30;
+  EXPECT_TRUE(ownership.can_share(guest));
+  EXPECT_FALSE(ownership.release(guest.id));
+  EXPECT_TRUE(ownership.matches("tablet", 2420, 1668, 60));
+  guest.client_cert.clear();
+  EXPECT_FALSE(ownership.can_share(guest));
+  ASSERT_TRUE(ownership.release(41));
+  guest.client_cert = "tv";
+  EXPECT_FALSE(ownership.can_share(guest));
 }
 
 TEST(VirtualDisplayOwnership, MatchesExactCreatorIdentityAndMode) {
