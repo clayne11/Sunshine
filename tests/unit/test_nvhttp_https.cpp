@@ -128,6 +128,13 @@ namespace {
       client.stop();
       server->io_service->stop();
     });
+    const auto rejected = client.request("GET", "/unverified-cancel");
+    const auto body = rejected->content.string();
+    EXPECT_NE(body.find("status_code=\"401\""), std::string::npos);
+    EXPECT_NE(body.find("<cancel>0</cancel>"), std::string::npos);
+    EXPECT_TRUE(rtsp_stream::launch_session_pending());
+    EXPECT_EQ(proc::proc.running(), app_id);
+
     const auto response = client.request("GET", "/cancel");
     EXPECT_EQ(response->status_code, "200 OK");
     EXPECT_NE(response->content.string().find("<cancel>1</cancel>"), std::string::npos);

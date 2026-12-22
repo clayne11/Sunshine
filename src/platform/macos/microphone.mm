@@ -2,17 +2,87 @@
  * @file src/platform/macos/microphone.mm
  * @brief Definitions for microphone capture on macOS.
  */
-// local includes
+// standard includes
+#include <future>
+
+// platform includes
 #include <mach/mach_time.h>
 
+// local includes
 #include "src/audio.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/macos/av_audio.h"
+#include "src/platform/macos/system_audio_capture.h"
 
 namespace platf {
   using namespace std::literals;
+
+  namespace {
+    /**
+     * @brief Serialize device setup and disposal away from the joinable stream workers.
+     * @return Process-wide queue that bounds concurrent Core Audio calls even during a driver stall.
+     */
+    dispatch_queue_t tap_queue() {
+      static auto queue = dispatch_queue_create("Sunshine.system-audio", DISPATCH_QUEUE_SERIAL);
+      return queue;
+    }
+
+    /**
+     * @brief Wait briefly for tap startup so the capture loop can observe session shutdown.
+     */
+    class system_tap_t final: public mic_t {
+    public:
+      /**
+       * @brief Schedule a self-contained device factory with no session or controller references.
+       * @param open Factory for a system capture source.
+       */
+      explicit system_tap_t(std::function<std::unique_ptr<mic_t>()> open) {
+        std::weak_ptr<tap_result_t> pending = promise_;
+        dispatch_async(tap_queue(), ^{
+          @autoreleasepool {
+            if (auto result = pending.lock()) {
+              // Device destruction can block too, including a late result after quit.
+              auto device = open();
+              result->set_value(std::shared_ptr<mic_t>(device.release(), [](mic_t *tap) {
+                dispatch_async(tap_queue(), ^{
+                  @autoreleasepool {
+                    delete tap;
+                  }
+                });
+              }));
+            }
+          }
+        });
+      }
+
+      /**
+       * @brief Poll pending setup, then read directly from the active tap.
+       * @param samples Destination PCM buffer.
+       * @return Timeout while pending, capture error on failure, or the tap's status.
+       */
+      capture_e sample(std::vector<float> &samples) override {
+        if (ready_.valid()) {
+          if (ready_.wait_for(50ms) != std::future_status::ready) {
+            return capture_e::timeout;
+          }
+          device_ = ready_.get();
+        }
+        return device_ ? device_->sample(samples) : capture_e::capture_error;
+      }
+
+    private:
+      using tap_result_t = std::promise<std::shared_ptr<mic_t>>;  ///< Completion of the queued device open.
+      std::shared_ptr<tap_result_t> promise_ = std::make_shared<tap_result_t>();  ///< Expiry cancels queued work.
+      std::future<std::shared_ptr<mic_t>> ready_ = promise_->get_future();  ///< Completed device or setup failure.
+      std::shared_ptr<mic_t> device_;  ///< Active system tap with asynchronous disposal.
+    };
+  }  // namespace
+
+  std::unique_ptr<mic_t> open_system_audio_capture(std::function<std::unique_ptr<mic_t>()> open) {
+    return std::make_unique<system_tap_t>(std::move(open));
+  }
 
   /**
    * @brief macOS microphone capture device and audio format state.
@@ -111,24 +181,28 @@ namespace platf {
      * @return Microphone capture object for the requested audio layout.
      */
     std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, bool host_audio_enabled) override {
-      auto mic = std::make_unique<av_mic_t>();
-      mic->av_audio_capture = [[AVAudio alloc] init];
-      mic->bytes_per_ms = sample_rate * channels * sizeof(float) / 1000.0;
-
-      // Set the host audio enabled flag from the stream configuration
-      mic->av_audio_capture.hostAudioEnabled = host_audio_enabled ? YES : NO;
-      BOOST_LOG(debug) << "Set hostAudioEnabled to: "sv << (host_audio_enabled ? "YES" : "NO");
+      auto make_mic = [sample_rate, channels, host_audio_enabled] {
+        auto mic = std::make_unique<av_mic_t>();
+        mic->av_audio_capture = [[AVAudio alloc] init];
+        mic->bytes_per_ms = sample_rate * channels * sizeof(float) / 1000.0;
+        mic->av_audio_capture.hostAudioEnabled = host_audio_enabled ? YES : NO;
+        return mic;
+      };
 
       if (config::audio.sink.empty()) {
-        // Use macOS system-wide audio tap
-        BOOST_LOG(info) << "Using macOS system audio tap for capture."sv;
-        BOOST_LOG(info) << "Sample rate: "sv << sample_rate << ", Frame size: "sv << frame_size << ", Channels: "sv << channels;
+        return open_system_audio_capture([make_mic, sample_rate, frame_size, channels]() -> std::unique_ptr<mic_t> {
+          auto mic = make_mic();
+          BOOST_LOG(info) << "Opening macOS system audio tap: "sv << sample_rate << " Hz, "sv << frame_size << " frames, "sv << channels << " channels"sv;
+          if ([mic->av_audio_capture setupSystemTap:sample_rate frameSize:frame_size channels:channels]) {
+            BOOST_LOG(error) << "Failed to setup system audio tap."sv;
+            return nullptr;
+          }
+          return mic;
+        });
+      }
 
-        if ([mic->av_audio_capture setupSystemTap:sample_rate frameSize:frame_size channels:channels]) {
-          BOOST_LOG(error) << "Failed to setup system audio tap."sv;
-          return nullptr;
-        }
-      } else {
+      auto mic = make_mic();
+      {
         // Use specified macOS audio sink
         const char *audio_sink = config::audio.sink.c_str();
         BOOST_LOG(info) << "Using configured audio sink "sv << audio_sink << " for capture."sv;

@@ -208,14 +208,12 @@ namespace display_device {
    */
   [[nodiscard]] bool create_virtual_display(const config::video_t &video_config, const rtsp_stream::launch_session_t &session);
 
-#ifdef __APPLE__
   /**
    * @brief Check a retry before the first stream has started.
    * @param session Verified client and requested mode for the replacement launch.
    * @return True only for the live display's creator and original mode.
    */
   [[nodiscard]] bool can_retry_virtual_display(const rtsp_stream::launch_session_t &session);
-#endif
 
   /**
    * @brief Check whether a paired client can reuse the live virtual display.

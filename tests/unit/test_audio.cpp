@@ -15,6 +15,104 @@ namespace audio {
   void encodeThread(std::shared_ptr<safe::queue_t<std::vector<float>>> samples, config_t config, stream::session_t *channel_data);
 }
 
+#ifdef __APPLE__
+  // standard includes
+  #include <chrono>
+  #include <future>
+  #include <memory>
+  #include <vector>
+
+  // local includes
+  #include <src/platform/macos/system_audio_capture.h>
+
+namespace {
+  /** @brief Simulate a Core Audio source whose cleanup may block in the driver. */
+  struct test_tap_t final: platf::mic_t {
+    std::promise<void> closed;  ///< Signals completion of simulated hardware cleanup.
+    std::shared_future<void> release;  ///< Optional gate for the driver call.
+
+    ~test_tap_t() override {
+      if (release.valid()) {
+        release.wait();
+      }
+      closed.set_value();
+    }
+
+    platf::capture_e sample(std::vector<float> &samples) override {
+      samples.front() = 0.5f;
+      return platf::capture_e::ok;
+    }
+  };
+
+  /**
+   * @brief Allow the dispatch queue time to run on a busy test host.
+   * @param source Asynchronously opened capture source.
+   * @param samples Output sample buffer.
+   * @return First completed sample status, or timeout after the test deadline.
+   */
+  platf::capture_e poll_tap(platf::mic_t &source, std::vector<float> &samples) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    platf::capture_e status;
+    do {
+      status = source.sample(samples);
+    } while (status == platf::capture_e::timeout && std::chrono::steady_clock::now() < deadline);
+    return status;
+  }
+}  // namespace
+
+TEST(SystemAudioCapture, QuitDoesNotWaitForBlockedDeviceOpen) {
+  using namespace std::chrono_literals;
+  std::promise<void> unblock;
+  std::promise<void> started;
+  auto tap = std::make_unique<test_tap_t>();
+  auto closed = tap->closed.get_future();
+  auto worker = std::async(std::launch::async, [&] {
+    auto source = platf::open_system_audio_capture([&] {
+      started.set_value();
+      unblock.get_future().wait();
+      return std::move(tap);
+    });
+    started.get_future().wait();
+    std::vector<float> samples(1);
+    return source->sample(samples);
+  });
+  EXPECT_EQ(worker.wait_for(1s), std::future_status::ready);
+  unblock.set_value();
+  EXPECT_EQ(worker.get(), platf::capture_e::timeout);
+  EXPECT_EQ(closed.wait_for(1s), std::future_status::ready);
+}
+
+TEST(SystemAudioCapture, StreamsSamplesAndQuitsWithoutWaitingForDeviceClose) {
+  using namespace std::chrono_literals;
+  std::promise<void> unblock;
+  auto tap = std::make_unique<test_tap_t>();
+  tap->release = unblock.get_future().share();
+  auto closed = tap->closed.get_future();
+  auto source = platf::open_system_audio_capture([&] {
+    return std::move(tap);
+  });
+  std::vector<float> samples(1);
+  EXPECT_EQ(poll_tap(*source, samples), platf::capture_e::ok);
+  EXPECT_EQ(samples.front(), 0.5f);
+  auto worker = std::async(std::launch::async, [&] {
+    source.reset();
+  });
+  EXPECT_EQ(worker.wait_for(1s), std::future_status::ready);
+  unblock.set_value();
+  worker.get();
+  EXPECT_EQ(closed.wait_for(1s), std::future_status::ready);
+}
+
+TEST(SystemAudioCapture, FailedTapDoesNotProvideSamples) {
+  auto source = platf::open_system_audio_capture([] {
+    return nullptr;
+  });
+  ASSERT_TRUE(source);
+  std::vector<float> samples(1);
+  EXPECT_EQ(poll_tap(*source, samples), platf::capture_e::capture_error);
+}
+#endif
+
 using namespace audio;
 
 TEST(LostAudioReportTest, IsRateLimited) {

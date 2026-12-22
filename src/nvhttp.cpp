@@ -1617,11 +1617,7 @@ namespace nvhttp {
 
     auto current_appid = proc::proc.running();
     const bool no_active_sessions = rtsp_stream::session_count() == 0;
-#if defined(_WIN32) || defined(__APPLE__)
     const bool join_running_app = can_join_running_app(config::video.virtual_display, !no_active_sessions, current_appid, appid);
-#else
-    constexpr bool join_running_app = false;
-#endif
     const bool requested_audio = join_running_app ? host_audio : util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(requested_audio, args, *verified_client);
 
@@ -1636,14 +1632,12 @@ namespace nvhttp {
       return;
     }
 
-#ifdef __APPLE__
     if (current_appid > 0 && current_appid == appid && no_active_sessions && config::video.virtual_display && display_device::can_retry_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
       host_audio = requested_audio;
       set_session_url(tree, request, launch_session);
       tree.put("root.gamesession", 1);
       return;
     }
-#endif
     if (current_appid > 0 && !join_running_app) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 400);
@@ -1802,13 +1796,11 @@ namespace nvhttp {
       return;
     }
 
-#ifdef __APPLE__
     if (no_active_sessions && config::video.virtual_display && display_device::can_retry_virtual_display(*launch_session) && rtsp_stream::launch_session_raise(launch_session, true)) {
       set_session_url(tree, request, launch_session);
       tree.put("root.resume", 1);
       return;
     }
-#endif
     if (!no_active_sessions && config::video.virtual_display && !display_device::can_reuse_virtual_display(*launch_session)) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 503);
@@ -1890,7 +1882,6 @@ namespace nvhttp {
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
 
-#ifdef _WIN32
     if (config::video.virtual_display) {
       const auto verified_client = verified_client_registry().find(request->remote_endpoint());
       if (!verified_client) {
@@ -1900,7 +1891,7 @@ namespace nvhttp {
         return;
       }
     }
-#endif
+    // A verified client can end the shared app regardless of which client launched it.
     rtsp_stream::terminate_sessions();
 
     if (proc::proc.running() > 0) {
@@ -2210,6 +2201,7 @@ namespace nvhttp {
 
       auto server = std::make_unique<test_https_server_t>(certificate_file, private_key_file);
       server->resource["^/appasset$"]["GET"] = appasset;
+      server->resource["^/unverified-cancel$"]["GET"] = cancel;
       server->resource["^/cancel$"]["GET"] = [](auto response, auto request) {
         // These loopback tests exercise a paired client's request after TLS authorization.
         auto verified = verified_client_registry().remember(request->remote_endpoint(), {"quit-test-client", "Quit test client"});

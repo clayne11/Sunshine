@@ -40,6 +40,7 @@
 #endif
 
 #ifdef __APPLE__
+  #include "platform/macos/display_cleanup.h"
   #include "platform/macos/display_identity.h"
   #include "platform/macos/virtual_display.h"
 
@@ -136,6 +137,9 @@ namespace display_device {
 
     std::mutex VIRTUAL_DISPLAY_MUTEX;  ///< Serializes native virtual-display ownership and lifecycle calls.
     virtual_display_ownership_t VIRTUAL_DISPLAY_OWNERSHIP;  ///< Tracks the launch session allowed to mutate the virtual display.
+#ifdef __APPLE__
+    platf::macos::display_cleanup_t display_cleanup;  ///< Keeps native restoration outside the stream watchdog.
+#endif
 #ifdef _WIN32
     std::unique_ptr<platf::windows_virtual_display::display_t> windows_virtual_display;  ///< Owns the SudoVDA monitor for the current launch.
 #endif
@@ -1033,6 +1037,12 @@ namespace display_device {
     public:
       ~deinit_t() override {
         destroy_virtual_display();
+#ifdef __APPLE__
+        {
+          std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
+          display_cleanup.drain();
+        }
+#endif
         std::lock_guard lock {DD_DATA.mutex};
         try {
           // This may throw if used incorrectly. At the moment this will not happen, however
@@ -1124,6 +1134,9 @@ namespace display_device {
       return true;
     }
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
+#ifdef __APPLE__
+    display_cleanup.drain();
+#endif
     if (!VIRTUAL_DISPLAY_OWNERSHIP.reserve(launch_session_id)) {
       BOOST_LOG(warning) << "Another pending launch owns the virtual display";
       return false;
@@ -1148,6 +1161,7 @@ namespace display_device {
     }
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
 #ifdef __APPLE__
+    display_cleanup.drain();
     if (!VIRTUAL_DISPLAY_OWNERSHIP.reserve(session.id)) {
       BOOST_LOG(warning) << "Another pending launch owns the virtual display";
       return false;
@@ -1234,24 +1248,29 @@ namespace display_device {
 #endif
   }
 
+  /**
+   * @brief Check the native display while the caller holds VIRTUAL_DISPLAY_MUTEX.
+   * @return True if the shared capture target is available.
+   */
+  static bool virtual_display_available() {
 #ifdef __APPLE__
+    return !display_cleanup.pending() && ::virtual_display_get_id() != 0;
+#elif defined(_WIN32)
+    return windows_virtual_display && !windows_virtual_display->name().empty();
+#else
+    return false;
+#endif
+  }
+
   bool can_retry_virtual_display(const rtsp_stream::launch_session_t &session) {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
-    return ::virtual_display_get_id() != 0 &&
+    return virtual_display_available() &&
            VIRTUAL_DISPLAY_OWNERSHIP.matches(session.client_cert, session.width, session.height, session.fps);
   }
-#endif
 
   bool can_reuse_virtual_display(const rtsp_stream::launch_session_t &session) {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
-#ifdef __APPLE__
-    return ::virtual_display_get_id() != 0 && VIRTUAL_DISPLAY_OWNERSHIP.can_share(session);
-#elif defined(_WIN32)
-    return !session.client_cert.empty() && windows_virtual_display && !windows_virtual_display->name().empty();
-#else
-    (void) session;
-    return false;
-#endif
+    return virtual_display_available() && VIRTUAL_DISPLAY_OWNERSHIP.can_share(session);
   }
 
   std::optional<std::string> virtual_display_capture_name() {
@@ -1272,7 +1291,7 @@ namespace display_device {
       return false;
     }
 #ifdef __APPLE__
-    ::virtual_display_destroy();
+    display_cleanup.request(::virtual_display_destroy);
 #elif defined(_WIN32)
     windows_virtual_display.reset();
 #endif
@@ -1282,7 +1301,7 @@ namespace display_device {
   void destroy_virtual_display() {
     std::lock_guard lock {VIRTUAL_DISPLAY_MUTEX};
 #ifdef __APPLE__
-    ::virtual_display_destroy();
+    display_cleanup.request(::virtual_display_destroy);
 #elif defined(_WIN32)
     windows_virtual_display.reset();
 #endif

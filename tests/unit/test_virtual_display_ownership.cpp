@@ -9,6 +9,54 @@
 #include "src/display_device.h"
 #include "src/rtsp.h"
 
+#ifdef __APPLE__
+  // standard includes
+  #include <atomic>
+  #include <chrono>
+  #include <future>
+
+  // local includes
+  #include "src/platform/macos/display_cleanup.h"
+
+TEST(VirtualDisplayOwnership, QuitReturnsWhileRestoringAndNextLaunchWaitsForCleanup) {
+  using namespace std::chrono_literals;
+  platf::macos::display_cleanup_t cleanup;
+  std::promise<void> release;
+  std::atomic_int calls {0};
+  EXPECT_FALSE(cleanup.pending());
+  cleanup.drain();
+  auto quit = std::async(std::launch::async, [&] {
+    cleanup.request([&] {
+      ++calls;
+      release.get_future().wait();
+    });
+    cleanup.request([&] {
+      ++calls;
+    });
+    return cleanup.pending();
+  });
+  const auto status = quit.wait_for(2s);
+  if (status != std::future_status::ready) {
+    release.set_value();
+    FAIL() << "Quit waited for monitor restoration";
+  }
+  EXPECT_TRUE(quit.get());
+  auto next_launch = std::async(std::launch::async, [&] {
+    cleanup.drain();
+  });
+  EXPECT_EQ(next_launch.wait_for(50ms), std::future_status::timeout);
+  release.set_value();
+  next_launch.get();
+  EXPECT_EQ(calls.load(), 1);
+  EXPECT_FALSE(cleanup.pending());
+  cleanup.request([&] {
+    ++calls;
+  });
+  cleanup.drain();
+  EXPECT_EQ(calls.load(), 2);
+}
+#endif
+
 #ifdef _WIN32
   // standard includes
   #include <cstdlib>
